@@ -12,6 +12,7 @@ import type {
   TrialProgress,
 } from '../types/game';
 import { drawFighter } from './fighterArt';
+import { preloadBattleAssets } from './assets';
 import { sound } from './sound';
 import {
   ARENA_HEIGHT,
@@ -204,6 +205,8 @@ export class FightingEngine {
   private touchInput1: InputState = createEmptyInput();
   private touchInput2: InputState = createEmptyInput();
   private remoteGuestInput: InputState = createEmptyInput();
+  private guestPendingPulses: Array<'jump' | 'attack' | 'skill1' | 'skill2' | 'ult'> = [];
+  private hostPendingRemotePulses: Array<'jump' | 'attack' | 'skill1' | 'skill2' | 'ult'> = [];
   private prevJump1 = false;
   private prevJump2 = false;
 
@@ -280,6 +283,7 @@ export class FightingEngine {
     this.onlineRole = onlineRole;
     this.callbacks = callbacks;
 
+    preloadBattleAssets(p1Char.id, p2Char.id, stage.id);
     this.initMatch();
     this.bindKeyboard();
   }
@@ -385,7 +389,23 @@ export class FightingEngine {
   }
 
   public applyRemoteGuestInput(input: NetInputPacket) {
-    this.remoteGuestInput = { ...input };
+    this.remoteGuestInput = {
+      left: input.left,
+      right: input.right,
+      jump: input.jump,
+      block: input.block,
+      attack: input.attack,
+      skill1: input.skill1,
+      skill2: input.skill2,
+      ult: input.ult,
+    };
+    if (input.pulses && input.pulses.length > 0) {
+      for (const act of input.pulses) {
+        if (!this.hostPendingRemotePulses.includes(act)) {
+          this.hostPendingRemotePulses.push(act);
+        }
+      }
+    }
   }
 
   public applyHostSnapshot(snapshot: NetFrameSnapshot) {
@@ -404,20 +424,25 @@ export class FightingEngine {
     if (this.rafId !== null) return;
     this.lastTs = performance.now();
     const loop = (ts: number) => {
+      // Schedule next frame FIRST so a single frame error can NEVER freeze the game loop!
+      this.rafId = requestAnimationFrame(loop);
       const rawDt = (ts - this.lastTs) / 1000;
       this.lastTs = ts;
-      const dt = Math.min(rawDt, 0.05);
+      const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
 
-      if (this.onlineRole === 'guest') {
-        this.updateGuestNetworkLoop(dt);
-        this.renderGuestMirror();
-      } else {
-        if (!this.paused) {
-          this.update(dt);
+      try {
+        if (this.onlineRole === 'guest') {
+          this.updateGuestNetworkLoop(dt);
+          this.renderGuestMirror();
+        } else {
+          if (!this.paused) {
+            this.update(dt);
+          }
+          this.render();
         }
-        this.render();
+      } catch {
+        // Recover cleanly on next frame
       }
-      this.rafId = requestAnimationFrame(loop);
     };
     this.rafId = requestAnimationFrame(loop);
   }
@@ -439,6 +464,20 @@ export class FightingEngine {
     sound.unlock();
     const target = player === 1 ? this.touchInput1 : this.touchInput2;
     target[action] = pressed;
+    if (
+      pressed &&
+      this.onlineRole === 'guest' &&
+      player === 2 &&
+      (action === 'jump' ||
+        action === 'attack' ||
+        action === 'skill1' ||
+        action === 'skill2' ||
+        action === 'ult')
+    ) {
+      if (!this.guestPendingPulses.includes(action)) {
+        this.guestPendingPulses.push(action);
+      }
+    }
   }
 
   private bindKeyboard() {
@@ -520,10 +559,11 @@ export class FightingEngine {
     this.netSendAccum += dt;
     const merged = this.mergeInput(this.keyInput2, this.touchInput2);
     const sig = `${merged.left?1:0}${merged.right?1:0}${merged.jump?1:0}${merged.block?1:0}${merged.attack?1:0}${merged.skill1?1:0}${merged.skill2?1:0}${merged.ult?1:0}`;
-    if (sig !== this.lastGuestInputSig || this.netSendAccum >= 0.16) {
+    if (sig !== this.lastGuestInputSig || this.guestPendingPulses.length > 0 || this.netSendAccum >= 0.16) {
       this.lastGuestInputSig = sig;
       this.netSendAccum = 0;
-      this.callbacks.onGuestInput?.(merged);
+      const pulses = this.guestPendingPulses.splice(0);
+      this.callbacks.onGuestInput?.(pulses.length > 0 ? { ...merged, pulses } : merged);
     }
   }
 
@@ -630,7 +670,13 @@ export class FightingEngine {
     } else if (this.mode === 'ai') {
       in2 = this.computeAiInput(this.p2, this.p1, dt);
     } else if (this.mode === 'online' && this.onlineRole === 'host') {
-      in2 = this.remoteGuestInput;
+      in2 = { ...this.remoteGuestInput };
+      if (this.hostPendingRemotePulses.length > 0) {
+        const pulses = this.hostPendingRemotePulses.splice(0);
+        for (const p of pulses) {
+          in2[p] = true;
+        }
+      }
     } else {
       in2 = this.mergeInput(this.keyInput2, this.touchInput2);
     }
@@ -1795,9 +1841,18 @@ export class FightingEngine {
 
   private renderGuestMirror() {
     const ctx = this.ctx;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     const snap = this.guestMirrorSnapshot;
     if (!snap) {
       drawStageBackground(ctx, this.stage, this.stageDyn);
+      drawFighter(ctx, this.p1Char, {
+        ...this.p1,
+        statuses: new Set(),
+      });
+      drawFighter(ctx, this.p2Char, {
+        ...this.p2,
+        statuses: new Set(),
+      });
       return;
     }
 
@@ -1873,7 +1928,7 @@ export class FightingEngine {
       ctx.globalAlpha = pop.a;
       ctx.translate(pop.x, pop.y);
       ctx.rotate(-0.08);
-      ctx.font = `italic bold ${Math.round(24 * pop.s)}px "Bangers", "Anton", sans-serif`;
+      ctx.font = `italic 800 ${Math.round(22 * pop.s)}px "Outfit", sans-serif`;
       ctx.textAlign = 'center';
       ctx.lineWidth = 5;
       ctx.strokeStyle = '#020617';
@@ -1888,6 +1943,7 @@ export class FightingEngine {
 
   private render() {
     const ctx = this.ctx;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.save();
 
     if (this.shakeTime > 0) {

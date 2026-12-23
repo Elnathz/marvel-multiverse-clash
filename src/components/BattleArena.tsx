@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Volume2,
   VolumeX,
-  Pause,
   Play,
   RotateCcw,
   Users,
@@ -19,6 +18,7 @@ import {
   Circle,
   Wifi,
   Zap,
+  Menu,
 } from 'lucide-react';
 import type {
   BattleHudState,
@@ -66,9 +66,13 @@ export const BattleArena: React.FC<Props> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<FightingEngine | null>(null);
+  const onChangeFightersRef = useRef(onChangeFighters);
+  useEffect(() => {
+    onChangeFightersRef.current = onChangeFighters;
+  }, [onChangeFighters]);
 
   const [muted, setMuted] = useState(sound.muted);
-  const [paused, setPaused] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [showTouchControls, setShowTouchControls] = useState<boolean>(detectTouchDefault);
   const [pingMs, setPingMs] = useState<number | null>(onlineRoom.latencyMs);
@@ -104,7 +108,7 @@ export const BattleArena: React.FC<Props> = ({
     timer: 99,
     round: 1,
     bannerText: mode === 'trial' ? null : 'ROUND 1',
-    bannerSubtext: mode === 'trial' ? null : `${stage.code} — ${stage.name.toUpperCase()}`,
+    bannerSubtext: mode === 'trial' ? null : `${stage.code} — ${stage.name}`,
     ultCutIn: null,
     matchWinner: null,
     stageAlert: null,
@@ -160,9 +164,9 @@ export const BattleArena: React.FC<Props> = ({
           engine.applyHostSnapshot(msg.snapshot);
         } else if (msg.type === 'rematch') {
           if (onlineRole === 'host') engine.initMatch();
-          setPaused(false);
+          setMenuOpen(false);
         } else if (msg.type === 'return_lobby') {
-          onChangeFighters();
+          onChangeFightersRef.current();
         }
       });
     }
@@ -174,13 +178,13 @@ export const BattleArena: React.FC<Props> = ({
       engine.destroy();
       engineRef.current = null;
     };
-  }, [p1, p2, stage, mode, onlineRole, onChangeFighters]);
+  }, [p1, p2, stage, mode, onlineRole]);
 
   useEffect(() => {
     if (mode !== 'online') {
-      engineRef.current?.setPaused(paused || showHelp);
+      engineRef.current?.setPaused(menuOpen || showHelp);
     }
-  }, [paused, showHelp, mode]);
+  }, [menuOpen, showHelp, mode]);
 
   const toggleMute = () => {
     sound.muted = !sound.muted;
@@ -189,7 +193,7 @@ export const BattleArena: React.FC<Props> = ({
 
   const handleRematch = () => {
     sound.play('bell');
-    setPaused(false);
+    setMenuOpen(false);
     if (mode === 'online') {
       onlineRoom.send({ type: 'rematch' });
       if (onlineRole === 'host') engineRef.current?.initMatch();
@@ -205,26 +209,28 @@ export const BattleArena: React.FC<Props> = ({
     onChangeFighters();
   };
 
+  // Safe multi-touch handler for iOS Safari & Android Chrome (no sticky pointer capture!)
   const bindTouch = (player: 1 | 2, action: ControlAction) => ({
     onPointerDown: (e: React.PointerEvent) => {
       e.preventDefault();
-      e.currentTarget.setPointerCapture?.(e.pointerId);
       engineRef.current?.setVirtualInput(player, action, true);
     },
     onPointerUp: (e: React.PointerEvent) => {
       e.preventDefault();
       engineRef.current?.setVirtualInput(player, action, false);
     },
-    onPointerCancel: (e: React.PointerEvent) => {
-      e.preventDefault();
+    onPointerLeave: () => {
       engineRef.current?.setVirtualInput(player, action, false);
     },
+    onPointerCancel: () => {
+      engineRef.current?.setVirtualInput(player, action, false);
+    },
+    onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
   });
 
   const p1HpPct = Math.max(0, Math.min(100, (hud.p1.hp / hud.p1.maxHp) * 100));
   const p2HpPct = Math.max(0, Math.min(100, (hud.p2.hp / hud.p2.maxHp) * 100));
 
-  // On Online Mode, Guest controls Player 2 on their full ergonomic mobile pad!
   const localSinglePlayerNum: 1 | 2 = mode === 'online' && onlineRole === 'guest' ? 2 : 1;
   const localHud = localSinglePlayerNum === 1 ? hud.p1 : hud.p2;
   const localChar = localSinglePlayerNum === 1 ? p1 : p2;
@@ -232,7 +238,167 @@ export const BattleArena: React.FC<Props> = ({
 
   return (
     <div className="battle-root">
-      {/* Main Canvas & Overlay Area */}
+      {/* CLEAN DEDICATED TOP HUD BAR (Never crowds or overlaps the arena!) */}
+      <header className="battle-hud-bar">
+        {/* Player 1 Compact Header */}
+        <div className="hud-side">
+          <div className="hud-name-row">
+            <CharacterPortrait character={p1} size={30} rounded={7} />
+            <span className="hud-name-text">
+              {p1.name}
+              {mode === 'online' && onlineRole === 'host' ? ' (Kamu)' : ''}
+            </span>
+            {mode !== 'trial' && (
+              <div style={{ display: 'flex', gap: 3, marginLeft: 'auto', flexShrink: 0 }}>
+                {[0, 1].map((i) => (
+                  <span
+                    key={i}
+                    style={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: '50%',
+                      background: hud.p1.roundsWon > i ? '#FACC15' : '#1E293B',
+                    }}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="hud-hp-track">
+            <div
+              className="hud-hp-fill"
+              style={{
+                width: `${p1HpPct}%`,
+                background:
+                  p1HpPct > 35
+                    ? 'linear-gradient(90deg, #0284C7, #38BDF8)'
+                    : 'linear-gradient(90deg, #991B1B, #EF4444)',
+              }}
+            />
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <div className="hud-ult-track" style={{ flex: 1 }}>
+              <div
+                className="hud-hp-fill"
+                style={{
+                  width: `${hud.p1.energy}%`,
+                  background: hud.p1.energy >= 100 ? '#FACC15' : '#A855F7',
+                }}
+              />
+            </div>
+            <span style={{ fontSize: '0.62rem', fontWeight: 700, color: hud.p1.energy >= 100 ? '#FACC15' : '#94A3B8' }}>
+              {hud.p1.energy}%
+            </span>
+          </div>
+        </div>
+
+        {/* Clean Center Timer + Single Menu Button */}
+        <div className="hud-center">
+          <div className="hud-timer-pill">
+            <div
+              className="font-display"
+              style={{
+                fontSize: '1.15rem',
+                lineHeight: 1.05,
+                color: mode === 'trial' ? '#4ADE80' : hud.timer <= 15 ? '#EF4444' : '#F8FAFC',
+              }}
+            >
+              {mode === 'trial' ? 'TRIAL' : hud.timer}
+            </div>
+            <div style={{ fontSize: '0.58rem', color: '#94A3B8', fontWeight: 600 }}>
+              {mode === 'online' ? (
+                <span style={{ color: '#4ADE80' }}>
+                  <Wifi size={9} style={{ verticalAlign: 'middle' }} /> {pingMs ?? '--'}ms
+                </span>
+              ) : (
+                `R${hud.round}`
+              )}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            aria-label="Menu"
+            onClick={() => setMenuOpen((o) => !o)}
+            style={{
+              height: 22,
+              padding: '0 10px',
+              borderRadius: 6,
+              border: '1px solid rgba(148,163,184,0.28)',
+              background: 'rgba(30,41,59,0.85)',
+              color: '#E2E8F0',
+              fontSize: '0.64rem',
+              fontWeight: 700,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              cursor: 'pointer',
+            }}
+          >
+            <Menu size={11} /> Menu
+          </button>
+        </div>
+
+        {/* Player 2 Compact Header */}
+        <div className="hud-side">
+          <div className="hud-name-row" style={{ justifyContent: 'flex-end' }}>
+            {mode !== 'trial' && (
+              <div style={{ display: 'flex', gap: 3, marginRight: 'auto', flexShrink: 0 }}>
+                {[0, 1].map((i) => (
+                  <span
+                    key={i}
+                    style={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: '50%',
+                      background: hud.p2.roundsWon > i ? '#FACC15' : '#1E293B',
+                    }}
+                  />
+                ))}
+              </div>
+            )}
+            <span className="hud-name-text" style={{ textAlign: 'right' }}>
+              {mode === 'online' && onlineRole === 'guest' ? '(Kamu) ' : ''}
+              {p2.name}
+            </span>
+            <CharacterPortrait character={p2} size={30} rounded={7} />
+          </div>
+
+          <div className="hud-hp-track">
+            <div
+              className="hud-hp-fill"
+              style={{
+                width: `${p2HpPct}%`,
+                marginLeft: 'auto',
+                background:
+                  p2HpPct > 35
+                    ? 'linear-gradient(270deg, #EA580C, #FB923C)'
+                    : 'linear-gradient(270deg, #991B1B, #EF4444)',
+              }}
+            />
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <span style={{ fontSize: '0.62rem', fontWeight: 700, color: hud.p2.energy >= 100 ? '#FACC15' : '#94A3B8' }}>
+              {hud.p2.energy}%
+            </span>
+            <div className="hud-ult-track" style={{ flex: 1 }}>
+              <div
+                className="hud-hp-fill"
+                style={{
+                  width: `${hud.p2.energy}%`,
+                  marginLeft: 'auto',
+                  background: hud.p2.energy >= 100 ? '#FACC15' : '#A855F7',
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      </header>
+
+      {/* MAIN HD ARENA CANVAS */}
       <div className="battle-stage-wrap">
         <canvas
           ref={canvasRef}
@@ -241,341 +407,57 @@ export const BattleArena: React.FC<Props> = ({
           className="battle-canvas"
         />
 
-        {/* Arcade Top HUD */}
-        <div className="hud-overlay">
-          {/* Player 1 HUD */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <span
-                  style={{
-                    background: '#00D2FF',
-                    color: '#020617',
-                    fontWeight: 900,
-                    fontSize: '0.68rem',
-                    padding: '1px 5px',
-                    borderRadius: 4,
-                  }}
-                >
-                  {mode === 'online' && onlineRole === 'host' ? 'P1 (KAMU)' : 'P1'}
-                </span>
-                <span
-                  className="font-display"
-                  style={{
-                    fontSize: 'clamp(0.82rem, 2.2vw, 1.25rem)',
-                    textShadow: '2px 2px 0 #020617',
-                  }}
-                >
-                  {p1.name}
-                </span>
-              </div>
-              {mode !== 'trial' && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                  {[0, 1].map((i) => (
-                    <span
-                      key={i}
-                      style={{
-                        width: 11,
-                        height: 11,
-                        borderRadius: '50%',
-                        border: '2px solid #020617',
-                        background: hud.p1.roundsWon > i ? '#FACC15' : '#1E293B',
-                      }}
-                    />
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="hud-bar-shell">
-              <div
-                className="hud-bar-fill"
-                style={{
-                  width: `${p1HpPct}%`,
-                  background:
-                    p1HpPct > 35
-                      ? 'linear-gradient(90deg, #0284C7, #00D2FF)'
-                      : 'linear-gradient(90deg, #991B1B, #EF4444)',
-                }}
-              />
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <div className={`ult-bar-shell ${hud.p1.energy >= 100 ? 'ult-ready-pulse' : ''}`}>
-                <div
-                  className="hud-bar-fill"
-                  style={{
-                    width: `${hud.p1.energy}%`,
-                    background:
-                      hud.p1.energy >= 100
-                        ? 'linear-gradient(90deg, #F59E0B, #FEF08A)'
-                        : 'linear-gradient(90deg, #7E22CE, #A855F7)',
-                  }}
-                />
-              </div>
-              <span
-                className="font-tech"
-                style={{
-                  fontSize: '0.68rem',
-                  fontWeight: 800,
-                  color: hud.p1.energy >= 100 ? '#FACC15' : '#CBD5E1',
-                  textShadow: '1px 1px 0 #020617',
-                }}
-              >
-                {hud.p1.energy >= 100 ? 'ULT READY!' : `${hud.p1.energy}%`}
-              </span>
-            </div>
-
-            <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 2 }}>
-              <CooldownChip label="S1" name={p1.skill1.name} cd={hud.p1.skill1Cd} color="#38BDF8" />
-              <CooldownChip label="S2" name={p1.skill2.name} cd={hud.p1.skill2Cd} color="#A855F7" />
-              {hud.p1.combo >= 2 && (
-                <span
-                  className="font-comic"
-                  style={{
-                    color: '#FACC15',
-                    fontSize: '0.95rem',
-                    textShadow: '2px 2px 0 #020617',
-                  }}
-                >
-                  {hud.p1.combo} HIT!
-                </span>
-              )}
-            </div>
-          </div>
-
-          {/* Center Timer + Toolbar */}
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
-            <div
-              style={{
-                background: '#090D18E8',
-                border: '2px solid #FACC15',
-                borderRadius: 8,
-                padding: '2px 12px',
-                textAlign: 'center',
-                boxShadow: '0 3px 0 #020617',
-              }}
-            >
-              <div
-                className="font-display"
-                style={{
-                  fontSize: 'clamp(1.15rem, 2.8vw, 1.8rem)',
-                  lineHeight: 1.05,
-                  color: mode === 'trial' ? '#4ADE80' : hud.timer <= 15 ? '#EF4444' : '#F8FAFC',
-                }}
-              >
-                {mode === 'trial' ? 'TRIAL' : hud.timer}
-              </div>
-              <div style={{ fontSize: '0.58rem', color: '#94A3B8', fontWeight: 800 }}>
-                {mode === 'online' ? (
-                  <span style={{ color: '#4ADE80' }}>
-                    <Wifi size={10} style={{ verticalAlign: 'middle' }} /> {pingMs ?? '--'}ms
-                  </span>
-                ) : (
-                  `R${hud.round} • ${stage.code}`
-                )}
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', gap: 4, pointerEvents: 'auto' }}>
-              <IconMiniBtn
-                title="Touch Gamepad"
-                active={showTouchControls}
-                onClick={() => setShowTouchControls((v) => !v)}
-              >
-                <Gamepad2 size={14} />
-              </IconMiniBtn>
-              <IconMiniBtn title="Audio" onClick={toggleMute}>
-                {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
-              </IconMiniBtn>
-              <IconMiniBtn title="Cara Bermain" onClick={() => setShowHelp(true)}>
-                <HelpCircle size={14} />
-              </IconMiniBtn>
-              <IconMiniBtn title="Pause" onClick={() => setPaused((p) => !p)}>
-                {paused ? <Play size={14} /> : <Pause size={14} />}
-              </IconMiniBtn>
-            </div>
-          </div>
-
-          {/* Player 2 HUD */}
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3 }}>
-            <div
-              style={{
-                width: '100%',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 6,
-              }}
-            >
-              {mode !== 'trial' ? (
-                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                  {[0, 1].map((i) => (
-                    <span
-                      key={i}
-                      style={{
-                        width: 11,
-                        height: 11,
-                        borderRadius: '50%',
-                        border: '2px solid #020617',
-                        background: hud.p2.roundsWon > i ? '#FACC15' : '#1E293B',
-                      }}
-                    />
-                  ))}
-                </div>
-              ) : (
-                <span />
-              )}
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <span
-                  className="font-display"
-                  style={{
-                    fontSize: 'clamp(0.82rem, 2.2vw, 1.25rem)',
-                    textShadow: '2px 2px 0 #020617',
-                  }}
-                >
-                  {mode === 'trial' ? `${p2.name} (DUMMY)` : p2.name}
-                </span>
-                <span
-                  style={{
-                    background: '#FF9F1C',
-                    color: '#020617',
-                    fontWeight: 900,
-                    fontSize: '0.68rem',
-                    padding: '1px 5px',
-                    borderRadius: 4,
-                  }}
-                >
-                  {mode === 'ai'
-                    ? 'AI'
-                    : mode === 'trial'
-                      ? 'BOT'
-                      : mode === 'online' && onlineRole === 'guest'
-                        ? 'P2 (KAMU)'
-                        : 'P2'}
-                </span>
-              </div>
-            </div>
-
-            <div className="hud-bar-shell" style={{ transform: 'skewX(12deg)' }}>
-              <div
-                className="hud-bar-fill"
-                style={{
-                  width: `${p2HpPct}%`,
-                  marginLeft: 'auto',
-                  background:
-                    p2HpPct > 35
-                      ? 'linear-gradient(270deg, #EA580C, #FF9F1C)'
-                      : 'linear-gradient(270deg, #991B1B, #EF4444)',
-                }}
-              />
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6, width: '100%' }}>
-              <span
-                className="font-tech"
-                style={{
-                  fontSize: '0.68rem',
-                  fontWeight: 800,
-                  color: hud.p2.energy >= 100 ? '#FACC15' : '#CBD5E1',
-                  textShadow: '1px 1px 0 #020617',
-                }}
-              >
-                {hud.p2.energy >= 100 ? 'ULT READY!' : `${hud.p2.energy}%`}
-              </span>
-              <div
-                className={`ult-bar-shell ${hud.p2.energy >= 100 ? 'ult-ready-pulse' : ''}`}
-                style={{ transform: 'skewX(12deg)' }}
-              >
-                <div
-                  className="hud-bar-fill"
-                  style={{
-                    width: `${hud.p2.energy}%`,
-                    marginLeft: 'auto',
-                    background:
-                      hud.p2.energy >= 100
-                        ? 'linear-gradient(270deg, #F59E0B, #FEF08A)'
-                        : 'linear-gradient(270deg, #7E22CE, #A855F7)',
-                  }}
-                />
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', justifyContent: 'flex-end', marginTop: 2 }}>
-              {hud.p2.combo >= 2 && (
-                <span
-                  className="font-comic"
-                  style={{
-                    color: '#FACC15',
-                    fontSize: '0.95rem',
-                    textShadow: '2px 2px 0 #020617',
-                  }}
-                >
-                  {hud.p2.combo} HIT!
-                </span>
-              )}
-              <CooldownChip label="S1" name={p2.skill1.name} cd={hud.p2.skill1Cd} color="#38BDF8" />
-              <CooldownChip label="S2" name={p2.skill2.name} cd={hud.p2.skill2Cd} color="#A855F7" />
-            </div>
-          </div>
-        </div>
-
-        {/* Interactive Trial / Tutorial Checklist Overlay */}
+        {/* Interactive Trial Checklist (clean compact strip at top of canvas) */}
         {mode === 'trial' && hud.trial && (
           <div
             style={{
               position: 'absolute',
-              top: 88,
+              top: 8,
               left: '50%',
               transform: 'translateX(-50%)',
-              width: 'min(94%, 680px)',
-              background: 'rgba(9, 13, 24, 0.9)',
-              border: `2px solid ${hud.trial.completed ? '#4ADE80' : '#FACC15'}`,
+              width: 'min(95%, 640px)',
+              background: 'rgba(11, 16, 29, 0.9)',
+              border: `1px solid ${hud.trial.completed ? '#4ADE80' : 'rgba(250, 204, 21, 0.5)'}`,
               borderRadius: 10,
-              padding: '8px 12px',
+              padding: '8px 10px',
               zIndex: 14,
               display: 'flex',
               flexDirection: 'column',
               gap: 6,
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-              <span className="font-tech" style={{ fontSize: '0.76rem', fontWeight: 800, color: '#FACC15' }}>
-                {hud.trial.completed
-                  ? 'MISI LATIHAN SELESAI! SIAP BERTARUNG!'
-                  : 'MISI PERCOBAAN — COBA SEMUA KONTROL DI BAWAH:'}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: '0.74rem', fontWeight: 700, color: '#FACC15' }}>
+                {hud.trial.completed ? 'Latihan Selesai!' : 'Misi Latihan:'}
               </span>
               <div style={{ display: 'flex', gap: 6 }}>
                 <button
                   type="button"
-                  className="comic-btn btn-secondary"
-                  style={{ padding: '4px 8px', borderRadius: 6, fontSize: '0.68rem' }}
+                  className="ui-btn btn-secondary"
+                  style={{ padding: '4px 8px', fontSize: '0.68rem', borderRadius: 6 }}
                   onClick={() => engineRef.current?.fillTrialUltimate()}
                 >
-                  <Zap size={12} /> ISI ULT 100%
+                  <Zap size={12} /> Isi Ult 100%
                 </button>
                 <button
                   type="button"
-                  className="comic-btn btn-primary"
-                  style={{ padding: '4px 10px', borderRadius: 6, fontSize: '0.68rem' }}
+                  className="ui-btn btn-primary"
+                  style={{ padding: '4px 10px', fontSize: '0.68rem', borderRadius: 6 }}
                   onClick={onExitToMenu}
                 >
-                  {hud.trial.completed ? 'LANJUT MAIN ASLI →' : 'LEWATI TRIAL'}
+                  {hud.trial.completed ? 'Main Asli →' : 'Selesai'}
                 </button>
               </div>
             </div>
 
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, fontSize: '0.7rem' }}>
-              <TrialBadge done={hud.trial.moved} label="1. Gerak (←/→)" />
-              <TrialBadge done={hud.trial.jumped} label="2. Lompat (JUMP)" />
-              <TrialBadge done={hud.trial.blocked} label="3. Bertahan (BLK)" />
-              <TrialBadge
-                done={hud.trial.attackHits >= 3}
-                label={`4. Serang (${Math.min(3, hud.trial.attackHits)}/3)`}
-              />
-              <TrialBadge done={hud.trial.usedSkill1} label="5. Skill 1 (S1)" />
-              <TrialBadge done={hud.trial.usedSkill2} label="6. Skill 2 (S2)" />
-              <TrialBadge done={hud.trial.usedUlt} label="7. Ultimate (ULT)" />
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, fontSize: '0.68rem' }}>
+              <TrialBadge done={hud.trial.moved} label="Gerak" />
+              <TrialBadge done={hud.trial.jumped} label="Lompat" />
+              <TrialBadge done={hud.trial.blocked} label="Tahan" />
+              <TrialBadge done={hud.trial.attackHits >= 3} label={`Serang (${Math.min(3, hud.trial.attackHits)}/3)`} />
+              <TrialBadge done={hud.trial.usedSkill1} label="Skill 1" />
+              <TrialBadge done={hud.trial.usedSkill2} label="Skill 2" />
+              <TrialBadge done={hud.trial.usedUlt} label="Ultimate" />
             </div>
           </div>
         )}
@@ -585,17 +467,16 @@ export const BattleArena: React.FC<Props> = ({
           <div
             style={{
               position: 'absolute',
-              top: 96,
+              top: 10,
               left: '50%',
               transform: 'translateX(-50%)',
-              background: '#090D18EB',
-              border: '2px solid #FACC15',
+              background: 'rgba(11, 16, 29, 0.92)',
+              border: '1px solid rgba(250, 204, 21, 0.55)',
               color: '#FEF08A',
               padding: '5px 14px',
               borderRadius: 999,
-              fontFamily: 'var(--font-tech)',
               fontWeight: 700,
-              fontSize: '0.74rem',
+              fontSize: '0.72rem',
               zIndex: 12,
               pointerEvents: 'none',
               whiteSpace: 'nowrap',
@@ -614,7 +495,7 @@ export const BattleArena: React.FC<Props> = ({
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              background: 'rgba(2, 6, 23, 0.74)',
+              background: 'rgba(2, 6, 23, 0.78)',
               zIndex: 18,
               pointerEvents: 'none',
             }}
@@ -622,31 +503,23 @@ export const BattleArena: React.FC<Props> = ({
             <div
               style={{
                 width: '100%',
-                padding: '18px 24px',
-                background: `linear-gradient(90deg, #020617, ${hud.ultCutIn.color}CC, #020617)`,
-                borderTop: '4px solid #FACC15',
-                borderBottom: '4px solid #FACC15',
+                padding: '16px 20px',
+                background: `linear-gradient(90deg, #05070d, ${hud.ultCutIn.color}CC, #05070d)`,
+                borderTop: '2px solid #FACC15',
+                borderBottom: '2px solid #FACC15',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                gap: 18,
+                gap: 16,
               }}
             >
-              <CharacterPortrait character={hud.ultCutIn.player === 1 ? p1 : p2} size={84} />
+              <CharacterPortrait character={hud.ultCutIn.player === 1 ? p1 : p2} size={80} />
               <div>
-                <div className="font-tech" style={{ fontSize: '0.85rem', fontWeight: 800, color: '#FEF08A' }}>
-                  PLAYER {hud.ultCutIn.player} ULTIMATE UNLEASHED!
+                <div style={{ fontSize: '0.76rem', fontWeight: 700, color: '#FEF08A', letterSpacing: '0.08em' }}>
+                  ULTIMATE — PLAYER {hud.ultCutIn.player}
                 </div>
-                <div
-                  className="font-comic"
-                  style={{
-                    fontSize: 'clamp(2rem, 5vw, 3.4rem)',
-                    lineHeight: 1,
-                    color: '#FFFFFF',
-                    textShadow: '3px 3px 0 #020617',
-                  }}
-                >
-                  {hud.ultCutIn.ultName.toUpperCase()}
+                <div className="font-display" style={{ fontSize: 'clamp(1.5rem, 4.5vw, 2.8rem)', lineHeight: 1.08 }}>
+                  {hud.ultCutIn.ultName}
                 </div>
               </div>
             </div>
@@ -668,27 +541,26 @@ export const BattleArena: React.FC<Props> = ({
             }}
           >
             <div
-              className="font-comic"
+              className="font-display"
               style={{
-                fontSize: 'clamp(3rem, 9vw, 5.8rem)',
+                fontSize: 'clamp(2.4rem, 8vw, 4.6rem)',
                 color: '#FACC15',
-                textShadow: '4px 4px 0 #E62429, 8px 8px 0 #020617',
-                lineHeight: 1,
+                textShadow: '0 4px 20px rgba(0, 0, 0, 0.85)',
+                lineHeight: 1.05,
               }}
             >
               {hud.bannerText}
             </div>
             {hud.bannerSubtext && (
               <div
-                className="font-tech"
                 style={{
-                  marginTop: 8,
-                  background: '#020617D9',
-                  border: '1.5px solid #FACC15',
-                  padding: '4px 16px',
-                  borderRadius: 6,
-                  fontWeight: 700,
-                  fontSize: '0.9rem',
+                  marginTop: 6,
+                  background: 'rgba(9, 13, 24, 0.88)',
+                  border: '1px solid rgba(250, 204, 21, 0.45)',
+                  padding: '4px 14px',
+                  borderRadius: 999,
+                  fontWeight: 600,
+                  fontSize: '0.82rem',
                   color: '#F8FAFC',
                 }}
               >
@@ -712,21 +584,20 @@ export const BattleArena: React.FC<Props> = ({
               zIndex: 30,
             }}
           >
-            <div className="comic-card" style={{ maxWidth: 420, width: '100%', padding: 22, borderRadius: 12, textAlign: 'center', borderColor: '#EF4444' }}>
-              <div className="font-display" style={{ fontSize: '1.6rem', color: '#EF4444', marginBottom: 8 }}>
-                KONEKSI LAWAN TERPUTUS
+            <div className="glass-card" style={{ maxWidth: 400, width: '100%', padding: 22, borderRadius: 14, textAlign: 'center', borderColor: 'rgba(239,68,68,0.5)' }}>
+              <div className="font-display" style={{ fontSize: '1.4rem', color: '#F87171', marginBottom: 8 }}>
+                Koneksi Lawan Terputus
               </div>
-              <p style={{ fontSize: '0.84rem', color: '#CBD5E1', marginBottom: 16 }}>
-                Lawan keluar dari room atau jaringan terputus. Kamu bisa kembali ke menu utama atau
-                membuat room baru.
+              <p style={{ fontSize: '0.84rem', color: '#CBD5E1', marginBottom: 16, lineHeight: 1.5 }}>
+                Lawan keluar dari room atau jaringan terputus. Silakan kembali ke menu utama.
               </p>
               <button
                 type="button"
-                className="comic-btn btn-primary"
-                style={{ width: '100%', padding: '12px 16px', borderRadius: 8 }}
+                className="ui-btn btn-primary"
+                style={{ width: '100%', padding: '12px 16px' }}
                 onClick={onExitToMenu}
               >
-                KEMBALI KE MENU UTAMA
+                Kembali ke Menu Utama
               </button>
             </div>
           </div>
@@ -734,103 +605,6 @@ export const BattleArena: React.FC<Props> = ({
 
         {/* Match Winner Modal */}
         {hud.matchWinner && !peerDisconnected && (
-          <div
-            style={{
-              position: 'absolute',
-              inset: 0,
-              background: 'rgba(2, 6, 23, 0.82)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              padding: 16,
-              zIndex: 25,
-            }}
-          >
-            <div
-              className="comic-card"
-              style={{
-                maxWidth: 460,
-                width: '100%',
-                borderRadius: 14,
-                padding: 24,
-                textAlign: 'center',
-                borderColor: '#FACC15',
-              }}
-            >
-              <div
-                style={{
-                  fontSize: '0.82rem',
-                  fontWeight: 800,
-                  color: hud.matchWinner === 1 ? '#00D2FF' : '#FF9F1C',
-                  letterSpacing: '0.1em',
-                }}
-              >
-                {hud.matchWinner === 1
-                  ? 'PLAYER 1 CHAMPION'
-                  : mode === 'ai'
-                    ? 'AI OPPONENT WINS'
-                    : 'PLAYER 2 CHAMPION'}
-              </div>
-              <div
-                className="font-comic"
-                style={{
-                  fontSize: '2.7rem',
-                  color: '#FACC15',
-                  textShadow: '3px 3px 0 #E62429',
-                  margin: '4px 0 12px',
-                }}
-              >
-                {(hud.matchWinner === 1 ? p1.name : p2.name).toUpperCase()} WINS!
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 18 }}>
-                <CharacterPortrait character={hud.matchWinner === 1 ? p1 : p2} size={108} />
-              </div>
-
-              <div style={{ display: 'grid', gap: 10 }}>
-                <button
-                  type="button"
-                  className="comic-btn btn-primary"
-                  style={{ padding: '12px 18px', borderRadius: 8 }}
-                  onClick={handleRematch}
-                >
-                  <RotateCcw size={17} /> REMATCH
-                </button>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                  {mode !== 'online' ? (
-                    <button
-                      type="button"
-                      className="comic-btn btn-secondary"
-                      style={{ padding: '10px 12px', borderRadius: 8, fontSize: '0.82rem' }}
-                      onClick={onChangeStage}
-                    >
-                      <Map size={15} /> GANTI EARTH
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="comic-btn btn-secondary"
-                      style={{ padding: '10px 12px', borderRadius: 8, fontSize: '0.82rem' }}
-                      onClick={handleBackToLobbyOnline}
-                    >
-                      <Users size={15} /> LOBBY MABAR
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="comic-btn btn-secondary"
-                    style={{ padding: '10px 12px', borderRadius: 8, fontSize: '0.82rem' }}
-                    onClick={mode === 'online' ? onExitToMenu : onChangeFighters}
-                  >
-                    <Users size={15} /> {mode === 'online' ? 'MENU' : 'KARAKTER'}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Pause Modal */}
-        {paused && !showHelp && !hud.matchWinner && !peerDisconnected && (
           <div
             style={{
               position: 'absolute',
@@ -843,55 +617,121 @@ export const BattleArena: React.FC<Props> = ({
               zIndex: 25,
             }}
           >
-            <div className="comic-card" style={{ maxWidth: 460, width: '100%', borderRadius: 12, padding: 20 }}>
-              <div className="font-display" style={{ fontSize: '1.6rem', marginBottom: 12 }}>
-                {mode === 'online' ? 'MENU MABAR ONLINE' : 'GAME DIJEDA'}
+            <div
+              className="glass-card"
+              style={{
+                maxWidth: 420,
+                width: '100%',
+                borderRadius: 16,
+                padding: 24,
+                textAlign: 'center',
+                borderColor: 'rgba(250, 204, 21, 0.5)',
+              }}
+            >
+              <div style={{ fontSize: '0.78rem', fontWeight: 700, color: hud.matchWinner === 1 ? '#38BDF8' : '#FB923C' }}>
+                {hud.matchWinner === 1 ? 'PLAYER 1 MENANG' : mode === 'ai' ? 'AI MENANG' : 'PLAYER 2 MENANG'}
+              </div>
+              <div className="font-display" style={{ fontSize: '2rem', color: '#FACC15', margin: '4px 0 14px' }}>
+                {(hud.matchWinner === 1 ? p1.name : p2.name)} Wins!
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 18 }}>
+                <CharacterPortrait character={hud.matchWinner === 1 ? p1 : p2} size={108} rounded={14} />
+              </div>
+
+              <div style={{ display: 'grid', gap: 10 }}>
+                <button type="button" className="ui-btn btn-primary" style={{ padding: '12px 18px' }} onClick={handleRematch}>
+                  <RotateCcw size={17} /> Main Lagi
+                </button>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  {mode !== 'online' ? (
+                    <button type="button" className="ui-btn btn-secondary" style={{ padding: '10px' }} onClick={onChangeStage}>
+                      <Map size={15} /> Ganti Earth
+                    </button>
+                  ) : (
+                    <button type="button" className="ui-btn btn-secondary" style={{ padding: '10px' }} onClick={handleBackToLobbyOnline}>
+                      <Users size={15} /> Lobby Mabar
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="ui-btn btn-secondary"
+                    style={{ padding: '10px' }}
+                    onClick={mode === 'online' ? onExitToMenu : onChangeFighters}
+                  >
+                    <Users size={15} /> {mode === 'online' ? 'Menu' : 'Karakter'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Clean Consolidated Menu / Pause Drawer */}
+        {menuOpen && !showHelp && !hud.matchWinner && !peerDisconnected && (
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              background: 'rgba(2, 6, 23, 0.84)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 16,
+              zIndex: 25,
+            }}
+          >
+            <div className="glass-card" style={{ maxWidth: 380, width: '100%', borderRadius: 14, padding: 20 }}>
+              <div className="font-display" style={{ fontSize: '1.35rem', marginBottom: 14, textAlign: 'center' }}>
+                {mode === 'online' ? 'Menu Mabar' : 'Game Dijeda'}
               </div>
 
               <div style={{ display: 'grid', gap: 8 }}>
-                <button
-                  type="button"
-                  className="comic-btn btn-gold"
-                  style={{ padding: '11px 16px', borderRadius: 8 }}
-                  onClick={() => setPaused(false)}
-                >
-                  <Play size={16} /> LANJUTKAN PERTARUNGAN
+                <button type="button" className="ui-btn btn-gold" style={{ padding: '11px' }} onClick={() => setMenuOpen(false)}>
+                  <Play size={16} /> Lanjutkan
                 </button>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  <button type="button" className="ui-btn btn-secondary" style={{ padding: '10px' }} onClick={toggleMute}>
+                    {muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+                    {muted ? 'Suara Mati' : 'Suara Aktif'}
+                  </button>
+                  <button
+                    type="button"
+                    className="ui-btn btn-secondary"
+                    style={{ padding: '10px' }}
+                    onClick={() => setShowTouchControls((v) => !v)}
+                  >
+                    <Gamepad2 size={15} />
+                    {showTouchControls ? 'Tombol HP: On' : 'Tombol HP: Off'}
+                  </button>
+                </div>
+
                 <button
                   type="button"
-                  className="comic-btn btn-secondary"
-                  style={{ padding: '10px 16px', borderRadius: 8, fontSize: '0.84rem' }}
+                  className="ui-btn btn-secondary"
+                  style={{ padding: '10px' }}
                   onClick={() => {
-                    setPaused(false);
+                    setMenuOpen(false);
                     setShowHelp(true);
                   }}
                 >
-                  <HelpCircle size={16} /> BUKA PANDUAN CARA MAIN
+                  <HelpCircle size={15} /> Cara Bermain
                 </button>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
-                  <button
-                    type="button"
-                    className="comic-btn btn-secondary"
-                    style={{ padding: '9px 8px', borderRadius: 8, fontSize: '0.75rem' }}
-                    onClick={handleRematch}
-                  >
-                    ULANG
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8, marginTop: 4 }}>
+                  <button type="button" className="ui-btn btn-secondary" style={{ padding: '9px 6px', fontSize: '0.78rem' }} onClick={handleRematch}>
+                    Ulang
                   </button>
                   <button
                     type="button"
-                    className="comic-btn btn-secondary"
-                    style={{ padding: '9px 8px', borderRadius: 8, fontSize: '0.75rem' }}
+                    className="ui-btn btn-secondary"
+                    style={{ padding: '9px 6px', fontSize: '0.78rem' }}
                     onClick={mode === 'online' ? handleBackToLobbyOnline : onChangeStage}
                   >
-                    {mode === 'online' ? 'LOBBY' : 'EARTH'}
+                    {mode === 'online' ? 'Lobby' : 'Earth'}
                   </button>
-                  <button
-                    type="button"
-                    className="comic-btn btn-secondary"
-                    style={{ padding: '9px 8px', borderRadius: 8, fontSize: '0.75rem' }}
-                    onClick={onExitToMenu}
-                  >
-                    MENU
+                  <button type="button" className="ui-btn btn-secondary" style={{ padding: '9px 6px', fontSize: '0.78rem' }} onClick={onExitToMenu}>
+                    Keluar
                   </button>
                 </div>
               </div>
@@ -900,93 +740,87 @@ export const BattleArena: React.FC<Props> = ({
         )}
       </div>
 
-      {/* Multi-Touch Virtual Gamepad Dock */}
+      {/* CLEAN ERGONOMIC MOBILE CONTROLS */}
       {showTouchControls && (
         <div className={`touch-dock ${useSingleErgonomicPad ? '' : 'dual'}`}>
           {useSingleErgonomicPad ? (
-            /* Full Ergonomic Mobile Gamepad (AI, Trial, & Online Mabar on each phone!) */
             <>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <button type="button" className="touch-btn" {...bindTouch(localSinglePlayerNum, 'left')}>
+              {/* Left Thumb: Clean Movement D-Pad */}
+              <div className="pad-move-grid">
+                <div />
+                <button type="button" className="pad-btn" {...bindTouch(localSinglePlayerNum, 'jump')}>
+                  <ArrowUp size={17} />
+                  <span style={{ fontSize: '0.6rem' }}>Lompat</span>
+                </button>
+                <div />
+                <button type="button" className="pad-btn" {...bindTouch(localSinglePlayerNum, 'left')}>
                   <ArrowLeft size={20} />
                 </button>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <button type="button" className="touch-btn" {...bindTouch(localSinglePlayerNum, 'jump')}>
-                    <ArrowUp size={18} />
-                    <span>JUMP</span>
-                  </button>
-                  <button type="button" className="touch-btn" {...bindTouch(localSinglePlayerNum, 'block')}>
-                    <Shield size={16} />
-                    <span>BLK</span>
-                  </button>
-                </div>
-                <button type="button" className="touch-btn" {...bindTouch(localSinglePlayerNum, 'right')}>
+                <button type="button" className="pad-btn" {...bindTouch(localSinglePlayerNum, 'block')}>
+                  <Shield size={16} />
+                  <span style={{ fontSize: '0.58rem' }}>Tahan</span>
+                </button>
+                <button type="button" className="pad-btn" {...bindTouch(localSinglePlayerNum, 'right')}>
                   <ArrowRight size={20} />
                 </button>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, auto)', gap: 6 }}>
+              {/* Right Thumb: Clean 2x2 Action Cluster */}
+              <div className="pad-action-grid">
                 <button
                   type="button"
-                  className="touch-btn"
-                  style={{ borderColor: '#38BDF8', opacity: localHud.skill1Cd > 0 ? 0.55 : 1 }}
+                  className="pad-btn pad-btn-s1"
+                  style={{ opacity: localHud.skill1Cd > 0 ? 0.5 : 1 }}
                   {...bindTouch(localSinglePlayerNum, 'skill1')}
                 >
-                  <span>S1</span>
-                  <span style={{ fontSize: '0.58rem', color: '#38BDF8' }}>
+                  <span>Skill 1</span>
+                  <span style={{ fontSize: '0.58rem', color: '#7DD3FC', fontWeight: 600 }}>
                     {localHud.skill1Cd > 0 ? `${localHud.skill1Cd}s` : localChar.skill1.name.split(' ')[0]}
                   </span>
                 </button>
+
                 <button
                   type="button"
-                  className="touch-btn"
-                  style={{ borderColor: '#A855F7', opacity: localHud.skill2Cd > 0 ? 0.55 : 1 }}
+                  className="pad-btn pad-btn-s2"
+                  style={{ opacity: localHud.skill2Cd > 0 ? 0.5 : 1 }}
                   {...bindTouch(localSinglePlayerNum, 'skill2')}
                 >
-                  <span>S2</span>
-                  <span style={{ fontSize: '0.58rem', color: '#C084FC' }}>
+                  <span>Skill 2</span>
+                  <span style={{ fontSize: '0.58rem', color: '#D8B4FE', fontWeight: 600 }}>
                     {localHud.skill2Cd > 0 ? `${localHud.skill2Cd}s` : localChar.skill2.name.split(' ')[0]}
                   </span>
                 </button>
-                <button
-                  type="button"
-                  className="touch-btn"
-                  style={{ background: '#B91C1C', borderColor: '#FCA5A5' }}
-                  {...bindTouch(localSinglePlayerNum, 'attack')}
-                >
-                  <Swords size={18} />
-                  <span>ATK</span>
+
+                <button type="button" className="pad-btn pad-btn-atk" {...bindTouch(localSinglePlayerNum, 'attack')}>
+                  <Swords size={17} />
+                  <span>Serang</span>
                 </button>
+
                 <button
                   type="button"
-                  className={`touch-btn ${localHud.energy >= 100 ? 'ult-ready-pulse' : ''}`}
-                  style={{
-                    background: localHud.energy >= 100 ? '#D97706' : '#1E293B',
-                    borderColor: '#FACC15',
-                    opacity: localHud.energy >= 100 ? 1 : 0.5,
-                  }}
+                  className={`pad-btn ${localHud.energy >= 100 ? 'pad-btn-ult-ready ult-ready-pulse' : ''}`}
+                  style={{ opacity: localHud.energy >= 100 ? 1 : 0.55 }}
                   {...bindTouch(localSinglePlayerNum, 'ult')}
                 >
-                  <Flame size={18} />
-                  <span>ULT</span>
+                  <Flame size={17} />
+                  <span>{localHud.energy >= 100 ? 'ULTIMATE!' : `Ult ${localHud.energy}%`}</span>
                 </button>
               </div>
             </>
           ) : (
-            /* Dual-Player Split Touch Pad for 2P Local on 1 screen */
             <>
               <CompactPlayerTouchPad
                 player={1}
-                color="#00D2FF"
+                color="#38BDF8"
                 energy={hud.p1.energy}
                 s1Cd={hud.p1.skill1Cd}
                 s2Cd={hud.p1.skill2Cd}
                 bindTouch={bindTouch}
               />
-              <div style={{ width: 2, alignSelf: 'stretch', background: '#26324D' }} />
+              <div style={{ width: 1, alignSelf: 'stretch', background: 'rgba(148,163,184,0.2)' }} />
               <CompactPlayerTouchPad
                 player={2}
-                color="#FF9F1C"
+                color="#FB923C"
                 energy={hud.p2.energy}
                 s1Cd={hud.p2.skill1Cd}
                 s2Cd={hud.p2.skill2Cd}
@@ -1010,13 +844,13 @@ const TrialBadge: React.FC<{ done: boolean; label: string }> = ({ done, label })
       gap: 4,
       padding: '3px 8px',
       borderRadius: 999,
-      background: done ? '#14532D' : '#1E293B',
-      border: `1px solid ${done ? '#4ADE80' : '#334155'}`,
+      background: done ? 'rgba(20, 83, 45, 0.85)' : 'rgba(30, 41, 59, 0.85)',
+      border: `1px solid ${done ? '#4ADE80' : 'rgba(148,163,184,0.2)'}`,
       color: done ? '#BBF7D0' : '#CBD5E1',
-      fontWeight: 700,
+      fontWeight: 600,
     }}
   >
-    {done ? <CheckCircle2 size={12} color="#4ADE80" /> : <Circle size={12} color="#64748B" />}
+    {done ? <CheckCircle2 size={11} color="#4ADE80" /> : <Circle size={11} color="#64748B" />}
     {label}
   </span>
 );
@@ -1033,112 +867,47 @@ const CompactPlayerTouchPad: React.FC<{
   ) => {
     onPointerDown: (e: React.PointerEvent) => void;
     onPointerUp: (e: React.PointerEvent) => void;
-    onPointerCancel: (e: React.PointerEvent) => void;
+    onPointerLeave: () => void;
+    onPointerCancel: () => void;
+    onContextMenu: (e: React.MouseEvent) => void;
   };
 }> = ({ player, color, energy, s1Cd, s2Cd, bindTouch }) => (
   <div className="dual-pad-col">
-    <div style={{ fontSize: '0.64rem', fontWeight: 800, color, textAlign: 'center' }}>
-      PLAYER {player}
+    <div style={{ fontSize: '0.62rem', fontWeight: 700, color, textAlign: 'center' }}>
+      Player {player}
     </div>
     <div className="dual-pad-row">
-      <button type="button" className="touch-btn" style={{ borderColor: color }} {...bindTouch(player, 'left')}>
-        <ArrowLeft size={15} />
+      <button type="button" className="pad-btn" style={{ borderColor: color }} {...bindTouch(player, 'left')}>
+        <ArrowLeft size={14} />
       </button>
-      <button type="button" className="touch-btn" style={{ borderColor: color }} {...bindTouch(player, 'jump')}>
-        <ArrowUp size={15} />
+      <button type="button" className="pad-btn" style={{ borderColor: color }} {...bindTouch(player, 'jump')}>
+        <ArrowUp size={14} />
       </button>
-      <button type="button" className="touch-btn" style={{ borderColor: color }} {...bindTouch(player, 'block')}>
-        <Shield size={14} />
+      <button type="button" className="pad-btn" style={{ borderColor: color }} {...bindTouch(player, 'block')}>
+        <Shield size={13} />
       </button>
-      <button type="button" className="touch-btn" style={{ borderColor: color }} {...bindTouch(player, 'right')}>
-        <ArrowRight size={15} />
+      <button type="button" className="pad-btn" style={{ borderColor: color }} {...bindTouch(player, 'right')}>
+        <ArrowRight size={14} />
       </button>
     </div>
     <div className="dual-pad-row">
-      <button
-        type="button"
-        className="touch-btn"
-        style={{ background: '#991B1B', borderColor: '#FCA5A5' }}
-        {...bindTouch(player, 'attack')}
-      >
-        ATK
+      <button type="button" className="pad-btn pad-btn-atk" {...bindTouch(player, 'attack')}>
+        Serang
       </button>
-      <button
-        type="button"
-        className="touch-btn"
-        style={{ borderColor: '#38BDF8', opacity: s1Cd > 0 ? 0.5 : 1 }}
-        {...bindTouch(player, 'skill1')}
-      >
+      <button type="button" className="pad-btn pad-btn-s1" style={{ opacity: s1Cd > 0 ? 0.5 : 1 }} {...bindTouch(player, 'skill1')}>
         {s1Cd > 0 ? `${s1Cd}s` : 'S1'}
       </button>
-      <button
-        type="button"
-        className="touch-btn"
-        style={{ borderColor: '#A855F7', opacity: s2Cd > 0 ? 0.5 : 1 }}
-        {...bindTouch(player, 'skill2')}
-      >
+      <button type="button" className="pad-btn pad-btn-s2" style={{ opacity: s2Cd > 0 ? 0.5 : 1 }} {...bindTouch(player, 'skill2')}>
         {s2Cd > 0 ? `${s2Cd}s` : 'S2'}
       </button>
       <button
         type="button"
-        className={`touch-btn ${energy >= 100 ? 'ult-ready-pulse' : ''}`}
-        style={{
-          background: energy >= 100 ? '#D97706' : '#1E293B',
-          borderColor: '#FACC15',
-          opacity: energy >= 100 ? 1 : 0.5,
-        }}
+        className={`pad-btn ${energy >= 100 ? 'pad-btn-ult-ready ult-ready-pulse' : ''}`}
+        style={{ opacity: energy >= 100 ? 1 : 0.5 }}
         {...bindTouch(player, 'ult')}
       >
-        ULT
+        Ult
       </button>
     </div>
   </div>
-);
-
-const CooldownChip: React.FC<{ label: string; name: string; cd: number; color: string }> = ({
-  label,
-  name,
-  cd,
-  color,
-}) => (
-  <span
-    style={{
-      fontSize: '0.62rem',
-      fontWeight: 700,
-      padding: '2px 6px',
-      borderRadius: 4,
-      background: '#090D18D9',
-      border: `1px solid ${cd > 0 ? '#334155' : color}`,
-      color: cd > 0 ? '#64748B' : '#F8FAFC',
-    }}
-  >
-    [{label}] {name.split(' ')[0]} {cd > 0 ? `${cd}s` : ''}
-  </span>
-);
-
-const IconMiniBtn: React.FC<{
-  title: string;
-  active?: boolean;
-  onClick: () => void;
-  children: React.ReactNode;
-}> = ({ title, active, onClick, children }) => (
-  <button
-    type="button"
-    title={title}
-    onClick={onClick}
-    style={{
-      width: 28,
-      height: 28,
-      borderRadius: 6,
-      border: `1.5px solid ${active ? '#FACC15' : '#334155'}`,
-      background: active ? '#FACC1522' : '#090D18E6',
-      color: active ? '#FACC15' : '#E2E8F0',
-      display: 'inline-flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      cursor: 'pointer',
-    }}
-  >
-    {children}
-  </button>
 );

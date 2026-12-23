@@ -255,6 +255,8 @@ export interface BattleHudState {
   trial?: TrialProgress;
 }
 
+export type PulseAction = 'jump' | 'attack' | 'skill1' | 'skill2' | 'ult';
+
 export interface NetInputPacket {
   left: boolean;
   right: boolean;
@@ -264,6 +266,7 @@ export interface NetInputPacket {
   skill1: boolean;
   skill2: boolean;
   ult: boolean;
+  pulses?: PulseAction[];
 }
 
 export interface NetFighterSnapshot {
