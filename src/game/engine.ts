@@ -520,7 +520,7 @@ export class FightingEngine {
     this.netSendAccum += dt;
     const merged = this.mergeInput(this.keyInput2, this.touchInput2);
     const sig = `${merged.left?1:0}${merged.right?1:0}${merged.jump?1:0}${merged.block?1:0}${merged.attack?1:0}${merged.skill1?1:0}${merged.skill2?1:0}${merged.ult?1:0}`;
-    if (sig !== this.lastGuestInputSig || this.netSendAccum >= 0.06) {
+    if (sig !== this.lastGuestInputSig || this.netSendAccum >= 0.16) {
       this.lastGuestInputSig = sig;
       this.netSendAccum = 0;
       this.callbacks.onGuestInput?.(merged);
@@ -734,7 +734,7 @@ export class FightingEngine {
   private maybeSendHostSnapshot(dt: number) {
     if (this.onlineRole !== 'host' || !this.callbacks.onHostSnapshot) return;
     this.netSendAccum += dt;
-    if (this.netSendAccum < 0.033) return; // ~30Hz authoritative state stream
+    if (this.netSendAccum < 0.048) return; // ~21Hz smooth & 4G-friendly state stream
     this.netSendAccum = 0;
 
     const snap: NetFrameSnapshot = {

@@ -118,16 +118,16 @@ export const HowToPlayModal: React.FC<Props> = ({ onClose, onStartTrial }) => {
             </div>
             <ol style={{ margin: 0, paddingLeft: 18, lineHeight: 1.55, fontSize: '0.8rem' }}>
               <li>
-                <strong>Player 1 (Host):</strong> Pilih mode <strong>MABAR ONLINE</strong> → klik{' '}
-                <strong>BUAT ROOM</strong> → salin Kode Room atau Link Undangan lalu kirim ke teman.
+                <strong>Player 1 (Host):</strong> Pilih <strong>MABAR ONLINE</strong> → kode{' '}
+                <strong>4 angka</strong> otomatis muncul → tap <strong>KIRIM LINK KE WHATSAPP</strong> ke temanmu.
               </li>
               <li>
-                <strong>Player 2 (Guest):</strong> Buka website di HP/PC-nya → klik link undangan atau
-                masukkan <strong>Kode Room</strong> → klik <strong>GABUNG ROOM</strong>.
+                <strong>Player 2 (Guest):</strong> Cukup klik link dari WA (langsung masuk otomatis!),
+                atau masuk menu Mabar → tab <strong>GABUNG ROOM</strong> → ketik 4 angka.
               </li>
               <li>
-                Setelah terhubung, P1 memilih karakter + arena Earth, P2 memilih karakter di HP-nya sendiri.
-                Keduanya klik <strong>SIAP</strong> lalu duel dimulai dengan gamepad penuh di masing-masing HP!
+                Masing-masing tap karakter pilihan di HP sendiri, lalu Player 1 tap{' '}
+                <strong>MULAI PERTARUNGAN</strong>! Berfungsi di 4G, 5G, maupun WiFi (Android &amp; iPhone).
               </li>
             </ol>
           </div>

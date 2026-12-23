@@ -1,4 +1,4 @@
-import Peer, { type DataConnection } from 'peerjs';
+import mqtt, { type MqttClient } from 'mqtt';
 import type { NetFrameSnapshot, NetInputPacket, StageId } from '../types/game';
 
 export type RoomStatus =
@@ -19,6 +19,9 @@ export interface LobbyStatePacket {
 }
 
 export type NetMessage =
+  | { type: 'guest_hello'; guestId: string }
+  | { type: 'host_welcome'; hostId: string }
+  | { type: 'peer_leave' }
   | { type: 'lobby_sync'; payload: LobbyStatePacket }
   | { type: 'guest_pick'; charId: string; ready: boolean }
   | { type: 'start_match'; p1CharId: string; p2CharId: string; stageId: StageId }
@@ -29,38 +32,40 @@ export type NetMessage =
   | { type: 'ping'; ts: number }
   | { type: 'pong'; ts: number };
 
-const ROOM_PREFIX = 'mvc-arena-2026-';
-const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+// Verified live public WSS MQTT brokers (work over TLS TCP on Android/iOS 4G/5G CGNAT & WiFi)
+const BROKERS = [
+  'wss://broker.emqx.io:8084/mqtt',
+  'wss://broker.hivemq.com:8884/mqtt',
+];
 
-function generateRoomCode(): string {
-  let code = '';
-  for (let i = 0; i < 5; i++) {
-    code += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)];
-  }
-  return code;
+const TOPIC_PREFIX = 'mvc26/r/';
+
+function generate4DigitCode(): string {
+  return String(1000 + Math.floor(Math.random() * 9000));
 }
 
-const ICE_CONFIG = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-    { urls: 'stun:stun.cloudflare.com:3478' },
-  ],
-};
+function makeClientId(prefix: string): string {
+  return `${prefix}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 class OnlineRoomClient {
-  private peer: Peer | null = null;
-  private conn: DataConnection | null = null;
+  private client: MqttClient | null = null;
+  private raceClients: MqttClient[] = [];
   private statusListeners = new Set<(status: RoomStatus, detail?: string) => void>();
   private messageListeners = new Set<(msg: NetMessage) => void>();
   private pingListeners = new Set<(ms: number) => void>();
   private pingInterval: number | null = null;
+  private helloInterval: number | null = null;
+  private lastPeerSeen = 0;
 
   public role: 'host' | 'guest' | null = null;
   public roomCode = '';
   public status: RoomStatus = 'idle';
   public latencyMs: number | null = null;
+
+  private myId = makeClientId('mvc');
+  private publishTopic = '';
+  private subscribeTopic = '';
 
   private setStatus(next: RoomStatus, detail?: string) {
     this.status = next;
@@ -91,114 +96,223 @@ class OnlineRoomClient {
   public createRoom(): Promise<string> {
     this.disconnect();
     this.role = 'host';
-    const code = generateRoomCode();
+    this.myId = makeClientId('host');
+    const code = generate4DigitCode();
     this.roomCode = code;
-    this.setStatus('creating', 'Membuka room di server...');
+    this.publishTopic = `${TOPIC_PREFIX}${code}/h`;
+    this.subscribeTopic = `${TOPIC_PREFIX}${code}/g`;
+    this.setStatus('creating', 'Membuka room mabar...');
 
     return new Promise((resolve, reject) => {
-      const peer = new Peer(`${ROOM_PREFIX}${code}`, {
-        debug: 0,
-        config: ICE_CONFIG,
-      });
-      this.peer = peer;
+      let settled = false;
 
       const timeout = window.setTimeout(() => {
-        if (this.status === 'creating') {
-          this.setStatus('error', 'Server signaling lambat merespons. Coba lagi.');
-          reject(new Error('Timeout creating room'));
+        if (!settled) {
+          settled = true;
+          this.cleanupRaceClients();
+          this.setStatus('error', 'Server mabar lambat merespons. Cek internet & coba lagi.');
+          reject(new Error('Relay connect timeout'));
         }
-      }, 14000);
+      }, 10000);
 
-      peer.on('open', () => {
-        window.clearTimeout(timeout);
-        this.setStatus('waiting_guest', 'Room siap! Bagikan kode ke Player 2.');
-        resolve(code);
-      });
+      // Connect to both verified WSS relays in parallel; lock onto whichever connects first!
+      const clients: MqttClient[] = BROKERS.map((url) =>
+        mqtt.connect(url, {
+          clientId: makeClientId('mvc-h'),
+          clean: true,
+          keepalive: 25,
+          connectTimeout: 8000,
+          reconnectPeriod: 1500,
+        })
+      );
+      this.raceClients = clients;
 
-      peer.on('connection', (connection) => {
-        if (this.conn && this.conn.open) {
-          connection.close();
-          return;
-        }
-        this.attachConnection(connection);
-      });
+      clients.forEach((c) => {
+        c.on('connect', () => {
+          if (settled) {
+            if (this.client !== c) c.end(true);
+            return;
+          }
+          settled = true;
+          window.clearTimeout(timeout);
+          this.client = c;
+          // Close slower broker(s)
+          for (const other of clients) {
+            if (other !== c) other.end(true);
+          }
+          this.raceClients = [];
 
-      peer.on('error', (err) => {
-        window.clearTimeout(timeout);
-        this.setStatus('error', `Gagal membuat room: ${err.type || err.message}`);
-        reject(err);
+          c.subscribe(this.subscribeTopic, { qos: 0 }, (err) => {
+            if (err) {
+              this.setStatus('error', 'Gagal menyiapkan channel room.');
+              reject(err);
+              return;
+            }
+            this.attachClientMessageHandler(c);
+            this.setStatus('waiting_guest', 'Room aktif! Kirim kode atau link WA ke temanmu.');
+            resolve(code);
+          });
+        });
+
+        c.on('error', () => {
+          // Ignore single broker errors while racing
+        });
       });
     });
   }
 
   public joinRoom(rawCode: string): Promise<void> {
-    const code = rawCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const code = rawCode.trim().replace(/[^0-9A-Za-z]/g, '').toUpperCase();
     if (code.length < 4) {
-      this.setStatus('error', 'Kode room tidak valid. Masukkan 5 karakter kode room.');
+      this.setStatus('error', 'Masukkan 4 angka kode room dari Player 1.');
       return Promise.reject(new Error('Invalid room code'));
     }
 
     this.disconnect();
     this.role = 'guest';
+    this.myId = makeClientId('guest');
     this.roomCode = code;
-    this.setStatus('connecting', `Menghubungkan ke room ${code}...`);
+    this.publishTopic = `${TOPIC_PREFIX}${code}/g`;
+    this.subscribeTopic = `${TOPIC_PREFIX}${code}/h`;
+    this.setStatus('connecting', `Masuk ke Room ${code}...`);
 
     return new Promise((resolve, reject) => {
-      const peer = new Peer({
-        debug: 0,
-        config: ICE_CONFIG,
-      });
-      this.peer = peer;
+      let settled = false;
 
       const timeout = window.setTimeout(() => {
-        if (this.status === 'connecting') {
+        if (!settled) {
+          settled = true;
+          this.stopHelloLoop();
+          this.cleanupRaceClients();
           this.setStatus(
             'error',
-            'Koneksi timeout. Pastikan kode benar & Host masih membuka room.'
+            `Room ${code} tidak merespons. Pastikan Player 1 masih membuka halaman room.`
           );
-          reject(new Error('Connection timeout'));
+          reject(new Error('Room not found'));
         }
-      }, 15000);
+      }, 11000);
 
-      peer.on('open', () => {
-        const conn = peer.connect(`${ROOM_PREFIX}${code}`, {
-          reliable: true,
+      // Race both brokers simultaneously so Guest ALWAYS finds Host regardless of which broker Host got!
+      const clients: MqttClient[] = BROKERS.map((url) =>
+        mqtt.connect(url, {
+          clientId: makeClientId('mvc-g'),
+          clean: true,
+          keepalive: 25,
+          connectTimeout: 8000,
+          reconnectPeriod: 1500,
+        })
+      );
+      this.raceClients = clients;
+
+      const sendHelloAll = () => {
+        const payload = JSON.stringify({ type: 'guest_hello', guestId: this.myId });
+        for (const c of clients) {
+          if (c.connected) {
+            c.publish(this.publishTopic, payload, { qos: 0 });
+          }
+        }
+      };
+
+      clients.forEach((c) => {
+        c.on('connect', () => {
+          if (settled) {
+            if (this.client !== c) c.end(true);
+            return;
+          }
+          c.subscribe(this.subscribeTopic, { qos: 0 }, () => {
+            c.publish(
+              this.publishTopic,
+              JSON.stringify({ type: 'guest_hello', guestId: this.myId }),
+              { qos: 0 }
+            );
+          });
         });
-        this.attachConnection(conn, () => {
-          window.clearTimeout(timeout);
-          resolve();
+
+        c.on('message', (_topic, buf) => {
+          if (settled) return;
+          let msg: NetMessage;
+          try {
+            msg = JSON.parse(buf.toString()) as NetMessage;
+          } catch {
+            return;
+          }
+          if (msg.type === 'host_welcome' || msg.type === 'lobby_sync') {
+            settled = true;
+            window.clearTimeout(timeout);
+            this.stopHelloLoop();
+            this.client = c;
+            for (const other of clients) {
+              if (other !== c) other.end(true);
+            }
+            this.raceClients = [];
+            this.lastPeerSeen = Date.now();
+            this.attachClientMessageHandler(c);
+            this.startPingLoop();
+            this.setStatus('connected', 'Berhasil terhubung! Pilih karaktermu.');
+            if (msg.type === 'lobby_sync') {
+              for (const cb of this.messageListeners) cb(msg);
+            }
+            resolve();
+          }
+        });
+
+        c.on('error', () => {
+          // Ignore individual broker errors while racing
         });
       });
 
-      peer.on('error', (err) => {
-        window.clearTimeout(timeout);
-        const msg =
-          err.type === 'peer-unavailable'
-            ? `Room "${code}" tidak ditemukan. Cek kembali kode dari Player 1.`
-            : `Gagal terhubung: ${err.type || err.message}`;
-        this.setStatus('error', msg);
-        reject(err);
-      });
+      this.helloInterval = window.setInterval(sendHelloAll, 900);
     });
   }
 
-  private attachConnection(conn: DataConnection, onOpenExtra?: () => void) {
-    this.conn = conn;
-
-    conn.on('open', () => {
-      this.setStatus('connected', 'Terhubung! Kedua pemain siap memilih karakter.');
-      this.startPingLoop();
-      onOpenExtra?.();
+  private attachClientMessageHandler(c: MqttClient) {
+    // Re-subscribe automatically every time mobile browser reconnects (e.g. after returning from WhatsApp)
+    c.on('connect', () => {
+      if (this.subscribeTopic) {
+        c.subscribe(this.subscribeTopic, { qos: 0 });
+      }
+      if (this.role === 'guest' && this.status === 'connected') {
+        this.send({ type: 'guest_hello', guestId: this.myId });
+      }
     });
 
-    conn.on('data', (raw) => {
-      const msg = raw as NetMessage;
+    c.on('message', (_topic, buf) => {
+      let msg: NetMessage;
+      try {
+        msg = JSON.parse(buf.toString()) as NetMessage;
+      } catch {
+        return;
+      }
       if (!msg || typeof msg !== 'object' || !('type' in msg)) return;
+
+      this.lastPeerSeen = Date.now();
+
+      if (msg.type === 'guest_hello' && this.role === 'host') {
+        this.send({ type: 'host_welcome', hostId: this.myId });
+        if (this.status !== 'connected') {
+          this.setStatus('connected', 'Player 2 berhasil masuk! Siap bertarung.');
+          this.startPingLoop();
+        }
+        return;
+      }
+
+      if (msg.type === 'host_welcome') {
+        return;
+      }
+
+      if (msg.type === 'peer_leave') {
+        this.stopPingLoop();
+        if (this.status !== 'idle') {
+          this.setStatus('disconnected', 'Lawan keluar dari room.');
+        }
+        return;
+      }
 
       if (msg.type === 'ping') {
         this.send({ type: 'pong', ts: msg.ts });
         return;
       }
+
       if (msg.type === 'pong') {
         const rtt = Math.max(1, Math.round(Date.now() - msg.ts));
         this.latencyMs = rtt;
@@ -208,24 +322,19 @@ class OnlineRoomClient {
 
       for (const cb of this.messageListeners) cb(msg);
     });
-
-    conn.on('close', () => {
-      this.stopPingLoop();
-      if (this.status !== 'idle') {
-        this.setStatus('disconnected', 'Lawan terputus dari room.');
-      }
-    });
-
-    conn.on('error', (err) => {
-      this.setStatus('error', `Koneksi terputus: ${err.message}`);
-    });
   }
 
   private startPingLoop() {
     this.stopPingLoop();
+    this.lastPeerSeen = Date.now();
     this.pingInterval = window.setInterval(() => {
-      if (this.conn?.open) {
+      if (this.client?.connected) {
         this.send({ type: 'ping', ts: Date.now() });
+      }
+      // Only trigger disconnect if completely silent for > 22 seconds
+      if (this.status === 'connected' && Date.now() - this.lastPeerSeen > 22000) {
+        this.stopPingLoop();
+        this.setStatus('disconnected', 'Koneksi dengan lawan terputus.');
       }
     }, 2500);
   }
@@ -237,40 +346,61 @@ class OnlineRoomClient {
     }
   }
 
-  public send(msg: NetMessage) {
-    if (this.conn && this.conn.open) {
+  private stopHelloLoop() {
+    if (this.helloInterval !== null) {
+      window.clearInterval(this.helloInterval);
+      this.helloInterval = null;
+    }
+  }
+
+  private cleanupRaceClients() {
+    for (const c of this.raceClients) {
       try {
-        this.conn.send(msg);
+        c.end(true);
       } catch {
-        // Ignore transient send errors
+        // ignore
+      }
+    }
+    this.raceClients = [];
+  }
+
+  public send(msg: NetMessage) {
+    if (this.client && this.client.connected && this.publishTopic) {
+      try {
+        this.client.publish(this.publishTopic, JSON.stringify(msg), { qos: 0 });
+      } catch {
+        // ignore transient errors
       }
     }
   }
 
   public isConnected(): boolean {
-    return Boolean(this.conn && this.conn.open);
+    return this.status === 'connected' && Boolean(this.client?.connected);
   }
 
   public disconnect() {
     this.stopPingLoop();
-    if (this.conn) {
+    this.stopHelloLoop();
+    if (this.client && this.client.connected && this.publishTopic) {
       try {
-        this.conn.close();
+        this.client.publish(this.publishTopic, JSON.stringify({ type: 'peer_leave' }), { qos: 0 });
       } catch {
         // ignore
       }
-      this.conn = null;
     }
-    if (this.peer) {
+    this.cleanupRaceClients();
+    if (this.client) {
       try {
-        this.peer.destroy();
+        this.client.end(true);
       } catch {
         // ignore
       }
-      this.peer = null;
+      this.client = null;
     }
     this.role = null;
     this.roomCode = '';
+    this.publishTopic = '';
+    this.subscribeTopic = '';
     this.latencyMs = null;
     this.setStatus('idle');
   }
