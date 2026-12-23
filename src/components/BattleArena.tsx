@@ -15,20 +15,34 @@ import {
   ArrowRight,
   Flame,
   Swords,
+  CheckCircle2,
+  Circle,
+  Wifi,
+  Zap,
 } from 'lucide-react';
-import type { BattleHudState, CharacterDef, GameMode, StageDef } from '../types/game';
+import type {
+  BattleHudState,
+  CharacterDef,
+  GameMode,
+  OnlineRole,
+  StageDef,
+} from '../types/game';
 import { FightingEngine, type ControlAction } from '../game/engine';
+import { onlineRoom } from '../game/onlineRoom';
 import { ARENA_HEIGHT, ARENA_WIDTH } from '../game/stageRenderer';
 import { sound } from '../game/sound';
 import { CharacterPortrait } from './CharacterPortrait';
+import { HowToPlayModal } from './HowToPlayModal';
 
 interface Props {
   mode: GameMode;
+  onlineRole: OnlineRole;
   p1: CharacterDef;
   p2: CharacterDef;
   stage: StageDef;
   onChangeStage: () => void;
   onChangeFighters: () => void;
+  onExitToMenu: () => void;
 }
 
 function detectTouchDefault(): boolean {
@@ -36,17 +50,19 @@ function detectTouchDefault(): boolean {
   return (
     window.matchMedia('(pointer: coarse)').matches ||
     'ontouchstart' in window ||
-    window.innerWidth <= 900
+    window.innerWidth <= 960
   );
 }
 
 export const BattleArena: React.FC<Props> = ({
   mode,
+  onlineRole,
   p1,
   p2,
   stage,
   onChangeStage,
   onChangeFighters,
+  onExitToMenu,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<FightingEngine | null>(null);
@@ -55,12 +71,14 @@ export const BattleArena: React.FC<Props> = ({
   const [paused, setPaused] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [showTouchControls, setShowTouchControls] = useState<boolean>(detectTouchDefault);
+  const [pingMs, setPingMs] = useState<number | null>(onlineRoom.latencyMs);
+  const [peerDisconnected, setPeerDisconnected] = useState(false);
 
   const [hud, setHud] = useState<BattleHudState>({
     p1: {
       hp: p1.stats.hp,
       maxHp: p1.stats.hp,
-      energy: 20,
+      energy: mode === 'trial' ? 40 : 20,
       skill1Cd: 0,
       skill1MaxCd: p1.skill1.cooldown,
       skill2Cd: 0,
@@ -85,31 +103,84 @@ export const BattleArena: React.FC<Props> = ({
     },
     timer: 99,
     round: 1,
-    bannerText: 'ROUND 1',
-    bannerSubtext: `${stage.code} — ${stage.name.toUpperCase()}`,
+    bannerText: mode === 'trial' ? null : 'ROUND 1',
+    bannerSubtext: mode === 'trial' ? null : `${stage.code} — ${stage.name.toUpperCase()}`,
     ultCutIn: null,
     matchWinner: null,
     stageAlert: null,
+    trial:
+      mode === 'trial'
+        ? {
+            moved: false,
+            jumped: false,
+            blocked: false,
+            attackHits: 0,
+            usedSkill1: false,
+            usedSkill2: false,
+            usedUlt: false,
+            completed: false,
+          }
+        : undefined,
   });
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const engine = new FightingEngine(canvas, p1, p2, stage, mode, (nextHud) => {
-      setHud(nextHud);
+    const engine = new FightingEngine(canvas, p1, p2, stage, mode, onlineRole, {
+      onHudUpdate: (nextHud) => setHud(nextHud),
+      onHostSnapshot: (snapshot) => {
+        if (mode === 'online' && onlineRole === 'host') {
+          onlineRoom.send({ type: 'frame_state', snapshot });
+        }
+      },
+      onGuestInput: (input) => {
+        if (mode === 'online' && onlineRole === 'guest') {
+          onlineRoom.send({ type: 'guest_input', input });
+        }
+      },
     });
     engineRef.current = engine;
     engine.start();
 
+    let offMsg: (() => void) | undefined;
+    let offPing: (() => void) | undefined;
+    let offStatus: (() => void) | undefined;
+
+    if (mode === 'online') {
+      offPing = onlineRoom.onPing((ms) => setPingMs(ms));
+      offStatus = onlineRoom.onStatus((st) => {
+        if (st === 'disconnected' || st === 'error') {
+          setPeerDisconnected(true);
+        }
+      });
+      offMsg = onlineRoom.onMessage((msg) => {
+        if (msg.type === 'guest_input' && onlineRole === 'host') {
+          engine.applyRemoteGuestInput(msg.input);
+        } else if (msg.type === 'frame_state' && onlineRole === 'guest') {
+          engine.applyHostSnapshot(msg.snapshot);
+        } else if (msg.type === 'rematch') {
+          if (onlineRole === 'host') engine.initMatch();
+          setPaused(false);
+        } else if (msg.type === 'return_lobby') {
+          onChangeFighters();
+        }
+      });
+    }
+
     return () => {
+      offMsg?.();
+      offPing?.();
+      offStatus?.();
       engine.destroy();
       engineRef.current = null;
     };
-  }, [p1, p2, stage, mode]);
+  }, [p1, p2, stage, mode, onlineRole, onChangeFighters]);
 
   useEffect(() => {
-    engineRef.current?.setPaused(paused || showHelp);
-  }, [paused, showHelp]);
+    if (mode !== 'online') {
+      engineRef.current?.setPaused(paused || showHelp);
+    }
+  }, [paused, showHelp, mode]);
 
   const toggleMute = () => {
     sound.muted = !sound.muted;
@@ -119,7 +190,19 @@ export const BattleArena: React.FC<Props> = ({
   const handleRematch = () => {
     sound.play('bell');
     setPaused(false);
-    engineRef.current?.initMatch();
+    if (mode === 'online') {
+      onlineRoom.send({ type: 'rematch' });
+      if (onlineRole === 'host') engineRef.current?.initMatch();
+    } else {
+      engineRef.current?.initMatch();
+    }
+  };
+
+  const handleBackToLobbyOnline = () => {
+    if (mode === 'online') {
+      onlineRoom.send({ type: 'return_lobby' });
+    }
+    onChangeFighters();
   };
 
   const bindTouch = (player: 1 | 2, action: ControlAction) => ({
@@ -140,6 +223,12 @@ export const BattleArena: React.FC<Props> = ({
 
   const p1HpPct = Math.max(0, Math.min(100, (hud.p1.hp / hud.p1.maxHp) * 100));
   const p2HpPct = Math.max(0, Math.min(100, (hud.p2.hp / hud.p2.maxHp) * 100));
+
+  // On Online Mode, Guest controls Player 2 on their full ergonomic mobile pad!
+  const localSinglePlayerNum: 1 | 2 = mode === 'online' && onlineRole === 'guest' ? 2 : 1;
+  const localHud = localSinglePlayerNum === 1 ? hud.p1 : hud.p2;
+  const localChar = localSinglePlayerNum === 1 ? p1 : p2;
+  const useSingleErgonomicPad = mode !== '2p';
 
   return (
     <div className="battle-root">
@@ -168,32 +257,34 @@ export const BattleArena: React.FC<Props> = ({
                     borderRadius: 4,
                   }}
                 >
-                  P1
+                  {mode === 'online' && onlineRole === 'host' ? 'P1 (KAMU)' : 'P1'}
                 </span>
                 <span
                   className="font-display"
                   style={{
-                    fontSize: 'clamp(0.85rem, 2.2vw, 1.25rem)',
+                    fontSize: 'clamp(0.82rem, 2.2vw, 1.25rem)',
                     textShadow: '2px 2px 0 #020617',
                   }}
                 >
                   {p1.name}
                 </span>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                {[0, 1].map((i) => (
-                  <span
-                    key={i}
-                    style={{
-                      width: 11,
-                      height: 11,
-                      borderRadius: '50%',
-                      border: '2px solid #020617',
-                      background: hud.p1.roundsWon > i ? '#FACC15' : '#1E293B',
-                    }}
-                  />
-                ))}
-              </div>
+              {mode !== 'trial' && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                  {[0, 1].map((i) => (
+                    <span
+                      key={i}
+                      style={{
+                        width: 11,
+                        height: 11,
+                        borderRadius: '50%',
+                        border: '2px solid #020617',
+                        background: hud.p1.roundsWon > i ? '#FACC15' : '#1E293B',
+                      }}
+                    />
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="hud-bar-shell">
@@ -210,9 +301,7 @@ export const BattleArena: React.FC<Props> = ({
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <div
-                className={`ult-bar-shell ${hud.p1.energy >= 100 ? 'ult-ready-pulse' : ''}`}
-              >
+              <div className={`ult-bar-shell ${hud.p1.energy >= 100 ? 'ult-ready-pulse' : ''}`}>
                 <div
                   className="hud-bar-fill"
                   style={{
@@ -233,14 +322,13 @@ export const BattleArena: React.FC<Props> = ({
                   textShadow: '1px 1px 0 #020617',
                 }}
               >
-                {hud.p1.energy >= 100 ? 'ULT READY [R]' : `${hud.p1.energy}%`}
+                {hud.p1.energy >= 100 ? 'ULT READY!' : `${hud.p1.energy}%`}
               </span>
             </div>
 
-            {/* Skill cooldown chips */}
             <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 2 }}>
-              <CooldownChip label="G" name={p1.skill1.name} cd={hud.p1.skill1Cd} color="#38BDF8" />
-              <CooldownChip label="H" name={p1.skill2.name} cd={hud.p1.skill2Cd} color="#A855F7" />
+              <CooldownChip label="S1" name={p1.skill1.name} cd={hud.p1.skill1Cd} color="#38BDF8" />
+              <CooldownChip label="S2" name={p1.skill2.name} cd={hud.p1.skill2Cd} color="#A855F7" />
               {hud.p1.combo >= 2 && (
                 <span
                   className="font-comic"
@@ -250,21 +338,14 @@ export const BattleArena: React.FC<Props> = ({
                     textShadow: '2px 2px 0 #020617',
                   }}
                 >
-                  {hud.p1.combo} HIT COMBO!
+                  {hud.p1.combo} HIT!
                 </span>
               )}
             </div>
           </div>
 
-          {/* Center Timer + Utility Buttons */}
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              gap: 4,
-            }}
-          >
+          {/* Center Timer + Toolbar */}
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
             <div
               style={{
                 background: '#090D18E8',
@@ -278,19 +359,24 @@ export const BattleArena: React.FC<Props> = ({
               <div
                 className="font-display"
                 style={{
-                  fontSize: 'clamp(1.25rem, 3vw, 1.85rem)',
+                  fontSize: 'clamp(1.15rem, 2.8vw, 1.8rem)',
                   lineHeight: 1.05,
-                  color: hud.timer <= 15 ? '#EF4444' : '#F8FAFC',
+                  color: mode === 'trial' ? '#4ADE80' : hud.timer <= 15 ? '#EF4444' : '#F8FAFC',
                 }}
               >
-                {hud.timer}
+                {mode === 'trial' ? 'TRIAL' : hud.timer}
               </div>
               <div style={{ fontSize: '0.58rem', color: '#94A3B8', fontWeight: 800 }}>
-                R{hud.round} &bull; {stage.code}
+                {mode === 'online' ? (
+                  <span style={{ color: '#4ADE80' }}>
+                    <Wifi size={10} style={{ verticalAlign: 'middle' }} /> {pingMs ?? '--'}ms
+                  </span>
+                ) : (
+                  `R${hud.round} • ${stage.code}`
+                )}
               </div>
             </div>
 
-            {/* Interactive toolbar (pointer-events auto) */}
             <div style={{ display: 'flex', gap: 4, pointerEvents: 'auto' }}>
               <IconMiniBtn
                 title="Touch Gamepad"
@@ -302,7 +388,7 @@ export const BattleArena: React.FC<Props> = ({
               <IconMiniBtn title="Audio" onClick={toggleMute}>
                 {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
               </IconMiniBtn>
-              <IconMiniBtn title="Kontrol" onClick={() => setShowHelp(true)}>
+              <IconMiniBtn title="Cara Bermain" onClick={() => setShowHelp(true)}>
                 <HelpCircle size={14} />
               </IconMiniBtn>
               <IconMiniBtn title="Pause" onClick={() => setPaused((p) => !p)}>
@@ -322,29 +408,33 @@ export const BattleArena: React.FC<Props> = ({
                 gap: 6,
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                {[0, 1].map((i) => (
-                  <span
-                    key={i}
-                    style={{
-                      width: 11,
-                      height: 11,
-                      borderRadius: '50%',
-                      border: '2px solid #020617',
-                      background: hud.p2.roundsWon > i ? '#FACC15' : '#1E293B',
-                    }}
-                  />
-                ))}
-              </div>
+              {mode !== 'trial' ? (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                  {[0, 1].map((i) => (
+                    <span
+                      key={i}
+                      style={{
+                        width: 11,
+                        height: 11,
+                        borderRadius: '50%',
+                        border: '2px solid #020617',
+                        background: hud.p2.roundsWon > i ? '#FACC15' : '#1E293B',
+                      }}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <span />
+              )}
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <span
                   className="font-display"
                   style={{
-                    fontSize: 'clamp(0.85rem, 2.2vw, 1.25rem)',
+                    fontSize: 'clamp(0.82rem, 2.2vw, 1.25rem)',
                     textShadow: '2px 2px 0 #020617',
                   }}
                 >
-                  {p2.name}
+                  {mode === 'trial' ? `${p2.name} (DUMMY)` : p2.name}
                 </span>
                 <span
                   style={{
@@ -356,7 +446,13 @@ export const BattleArena: React.FC<Props> = ({
                     borderRadius: 4,
                   }}
                 >
-                  {mode === 'ai' ? 'AI' : 'P2'}
+                  {mode === 'ai'
+                    ? 'AI'
+                    : mode === 'trial'
+                      ? 'BOT'
+                      : mode === 'online' && onlineRole === 'guest'
+                        ? 'P2 (KAMU)'
+                        : 'P2'}
                 </span>
               </div>
             </div>
@@ -385,7 +481,7 @@ export const BattleArena: React.FC<Props> = ({
                   textShadow: '1px 1px 0 #020617',
                 }}
               >
-                {hud.p2.energy >= 100 ? 'ULT READY [U]' : `${hud.p2.energy}%`}
+                {hud.p2.energy >= 100 ? 'ULT READY!' : `${hud.p2.energy}%`}
               </span>
               <div
                 className={`ult-bar-shell ${hud.p2.energy >= 100 ? 'ult-ready-pulse' : ''}`}
@@ -415,17 +511,77 @@ export const BattleArena: React.FC<Props> = ({
                     textShadow: '2px 2px 0 #020617',
                   }}
                 >
-                  {hud.p2.combo} HIT COMBO!
+                  {hud.p2.combo} HIT!
                 </span>
               )}
-              <CooldownChip label="K" name={p2.skill1.name} cd={hud.p2.skill1Cd} color="#38BDF8" />
-              <CooldownChip label="L" name={p2.skill2.name} cd={hud.p2.skill2Cd} color="#A855F7" />
+              <CooldownChip label="S1" name={p2.skill1.name} cd={hud.p2.skill1Cd} color="#38BDF8" />
+              <CooldownChip label="S2" name={p2.skill2.name} cd={hud.p2.skill2Cd} color="#A855F7" />
             </div>
           </div>
         </div>
 
+        {/* Interactive Trial / Tutorial Checklist Overlay */}
+        {mode === 'trial' && hud.trial && (
+          <div
+            style={{
+              position: 'absolute',
+              top: 88,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              width: 'min(94%, 680px)',
+              background: 'rgba(9, 13, 24, 0.9)',
+              border: `2px solid ${hud.trial.completed ? '#4ADE80' : '#FACC15'}`,
+              borderRadius: 10,
+              padding: '8px 12px',
+              zIndex: 14,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+              <span className="font-tech" style={{ fontSize: '0.76rem', fontWeight: 800, color: '#FACC15' }}>
+                {hud.trial.completed
+                  ? 'MISI LATIHAN SELESAI! SIAP BERTARUNG!'
+                  : 'MISI PERCOBAAN — COBA SEMUA KONTROL DI BAWAH:'}
+              </span>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button
+                  type="button"
+                  className="comic-btn btn-secondary"
+                  style={{ padding: '4px 8px', borderRadius: 6, fontSize: '0.68rem' }}
+                  onClick={() => engineRef.current?.fillTrialUltimate()}
+                >
+                  <Zap size={12} /> ISI ULT 100%
+                </button>
+                <button
+                  type="button"
+                  className="comic-btn btn-primary"
+                  style={{ padding: '4px 10px', borderRadius: 6, fontSize: '0.68rem' }}
+                  onClick={onExitToMenu}
+                >
+                  {hud.trial.completed ? 'LANJUT MAIN ASLI →' : 'LEWATI TRIAL'}
+                </button>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, fontSize: '0.7rem' }}>
+              <TrialBadge done={hud.trial.moved} label="1. Gerak (←/→)" />
+              <TrialBadge done={hud.trial.jumped} label="2. Lompat (JUMP)" />
+              <TrialBadge done={hud.trial.blocked} label="3. Bertahan (BLK)" />
+              <TrialBadge
+                done={hud.trial.attackHits >= 3}
+                label={`4. Serang (${Math.min(3, hud.trial.attackHits)}/3)`}
+              />
+              <TrialBadge done={hud.trial.usedSkill1} label="5. Skill 1 (S1)" />
+              <TrialBadge done={hud.trial.usedSkill2} label="6. Skill 2 (S2)" />
+              <TrialBadge done={hud.trial.usedUlt} label="7. Ultimate (ULT)" />
+            </div>
+          </div>
+        )}
+
         {/* Stage Gimmick Alert */}
-        {hud.stageAlert && (
+        {hud.stageAlert && mode !== 'trial' && (
           <div
             style={{
               position: 'absolute',
@@ -439,7 +595,7 @@ export const BattleArena: React.FC<Props> = ({
               borderRadius: 999,
               fontFamily: 'var(--font-tech)',
               fontWeight: 700,
-              fontSize: '0.76rem',
+              fontSize: '0.74rem',
               zIndex: 12,
               pointerEvents: 'none',
               whiteSpace: 'nowrap',
@@ -449,7 +605,7 @@ export const BattleArena: React.FC<Props> = ({
           </div>
         )}
 
-        {/* Ultimate Cut-In Comic Splash */}
+        {/* Ultimate Cut-In Splash */}
         {hud.ultCutIn && (
           <div
             style={{
@@ -458,7 +614,7 @@ export const BattleArena: React.FC<Props> = ({
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              background: 'rgba(2, 6, 23, 0.72)',
+              background: 'rgba(2, 6, 23, 0.74)',
               zIndex: 18,
               pointerEvents: 'none',
             }}
@@ -476,15 +632,9 @@ export const BattleArena: React.FC<Props> = ({
                 gap: 18,
               }}
             >
-              <CharacterPortrait
-                character={hud.ultCutIn.player === 1 ? p1 : p2}
-                size={84}
-              />
+              <CharacterPortrait character={hud.ultCutIn.player === 1 ? p1 : p2} size={84} />
               <div>
-                <div
-                  className="font-tech"
-                  style={{ fontSize: '0.85rem', fontWeight: 800, color: '#FEF08A' }}
-                >
+                <div className="font-tech" style={{ fontSize: '0.85rem', fontWeight: 800, color: '#FEF08A' }}>
                   PLAYER {hud.ultCutIn.player} ULTIMATE UNLEASHED!
                 </div>
                 <div
@@ -548,8 +698,42 @@ export const BattleArena: React.FC<Props> = ({
           </div>
         )}
 
+        {/* Peer Disconnected Modal */}
+        {peerDisconnected && (
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              background: 'rgba(2, 6, 23, 0.88)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 16,
+              zIndex: 30,
+            }}
+          >
+            <div className="comic-card" style={{ maxWidth: 420, width: '100%', padding: 22, borderRadius: 12, textAlign: 'center', borderColor: '#EF4444' }}>
+              <div className="font-display" style={{ fontSize: '1.6rem', color: '#EF4444', marginBottom: 8 }}>
+                KONEKSI LAWAN TERPUTUS
+              </div>
+              <p style={{ fontSize: '0.84rem', color: '#CBD5E1', marginBottom: 16 }}>
+                Lawan keluar dari room atau jaringan terputus. Kamu bisa kembali ke menu utama atau
+                membuat room baru.
+              </p>
+              <button
+                type="button"
+                className="comic-btn btn-primary"
+                style={{ width: '100%', padding: '12px 16px', borderRadius: 8 }}
+                onClick={onExitToMenu}
+              >
+                KEMBALI KE MENU UTAMA
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Match Winner Modal */}
-        {hud.matchWinner && (
+        {hud.matchWinner && !peerDisconnected && (
           <div
             style={{
               position: 'absolute',
@@ -590,7 +774,7 @@ export const BattleArena: React.FC<Props> = ({
               <div
                 className="font-comic"
                 style={{
-                  fontSize: '2.8rem',
+                  fontSize: '2.7rem',
                   color: '#FACC15',
                   textShadow: '3px 3px 0 #E62429',
                   margin: '4px 0 12px',
@@ -599,10 +783,7 @@ export const BattleArena: React.FC<Props> = ({
                 {(hud.matchWinner === 1 ? p1.name : p2.name).toUpperCase()} WINS!
               </div>
               <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 18 }}>
-                <CharacterPortrait
-                  character={hud.matchWinner === 1 ? p1 : p2}
-                  size={104}
-                />
+                <CharacterPortrait character={hud.matchWinner === 1 ? p1 : p2} size={108} />
               </div>
 
               <div style={{ display: 'grid', gap: 10 }}>
@@ -615,21 +796,32 @@ export const BattleArena: React.FC<Props> = ({
                   <RotateCcw size={17} /> REMATCH
                 </button>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                  {mode !== 'online' ? (
+                    <button
+                      type="button"
+                      className="comic-btn btn-secondary"
+                      style={{ padding: '10px 12px', borderRadius: 8, fontSize: '0.82rem' }}
+                      onClick={onChangeStage}
+                    >
+                      <Map size={15} /> GANTI EARTH
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="comic-btn btn-secondary"
+                      style={{ padding: '10px 12px', borderRadius: 8, fontSize: '0.82rem' }}
+                      onClick={handleBackToLobbyOnline}
+                    >
+                      <Users size={15} /> LOBBY MABAR
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="comic-btn btn-secondary"
                     style={{ padding: '10px 12px', borderRadius: 8, fontSize: '0.82rem' }}
-                    onClick={onChangeStage}
+                    onClick={mode === 'online' ? onExitToMenu : onChangeFighters}
                   >
-                    <Map size={15} /> GANTI EARTH
-                  </button>
-                  <button
-                    type="button"
-                    className="comic-btn btn-secondary"
-                    style={{ padding: '10px 12px', borderRadius: 8, fontSize: '0.82rem' }}
-                    onClick={onChangeFighters}
-                  >
-                    <Users size={15} /> KARAKTER
+                    <Users size={15} /> {mode === 'online' ? 'MENU' : 'KARAKTER'}
                   </button>
                 </div>
               </div>
@@ -637,8 +829,8 @@ export const BattleArena: React.FC<Props> = ({
           </div>
         )}
 
-        {/* Pause / Help Modal */}
-        {(paused || showHelp) && !hud.matchWinner && (
+        {/* Pause Modal */}
+        {paused && !showHelp && !hud.matchWinner && !peerDisconnected && (
           <div
             style={{
               position: 'absolute',
@@ -651,32 +843,9 @@ export const BattleArena: React.FC<Props> = ({
               zIndex: 25,
             }}
           >
-            <div
-              className="comic-card"
-              style={{ maxWidth: 500, width: '100%', borderRadius: 12, padding: 20 }}
-            >
-              <div className="font-display" style={{ fontSize: '1.6rem', marginBottom: 10 }}>
-                {showHelp ? 'PANDUAN KONTROL' : 'GAME DIJEDA'}
-              </div>
-
-              <div style={{ display: 'grid', gap: 8, fontSize: '0.8rem', color: '#CBD5E1', marginBottom: 16 }}>
-                <div className="skill-box">
-                  <strong style={{ color: '#00D2FF' }}>PLAYER 1 ({p1.name}):</strong>{' '}
-                  <code>W A S D</code> Gerak / Lompat / Block &bull; <code>F</code> Attack &bull;{' '}
-                  <code>G</code> {p1.skill1.name} &bull; <code>H</code> {p1.skill2.name} &bull;{' '}
-                  <code>R</code> {p1.ultimate.name}
-                </div>
-                <div className="skill-box">
-                  <strong style={{ color: '#FF9F1C' }}>PLAYER 2 ({p2.name}):</strong>{' '}
-                  <code>Panah</code> Gerak / Lompat / Block &bull; <code>J / Num1</code> Attack &bull;{' '}
-                  <code>K / Num2</code> {p2.skill1.name} &bull; <code>L / Num3</code> {p2.skill2.name}{' '}
-                  &bull; <code>U / Num0</code> {p2.ultimate.name}
-                </div>
-                <div style={{ fontSize: '0.75rem', color: '#94A3B8' }}>
-                  Tips: Karakter terbang (Iron Man, Thor, Human Torch, Storm, Sentry, dll) bisa tahan
-                  tombol Lompat di udara untuk melayang! Tekan ikon Gamepad di atas untuk mengaktifkan
-                  kontrol sentuh HP.
-                </div>
+            <div className="comic-card" style={{ maxWidth: 460, width: '100%', borderRadius: 12, padding: 20 }}>
+              <div className="font-display" style={{ fontSize: '1.6rem', marginBottom: 12 }}>
+                {mode === 'online' ? 'MENU MABAR ONLINE' : 'GAME DIJEDA'}
               </div>
 
               <div style={{ display: 'grid', gap: 8 }}>
@@ -684,12 +853,20 @@ export const BattleArena: React.FC<Props> = ({
                   type="button"
                   className="comic-btn btn-gold"
                   style={{ padding: '11px 16px', borderRadius: 8 }}
-                  onClick={() => {
-                    setPaused(false);
-                    setShowHelp(false);
-                  }}
+                  onClick={() => setPaused(false)}
                 >
                   <Play size={16} /> LANJUTKAN PERTARUNGAN
+                </button>
+                <button
+                  type="button"
+                  className="comic-btn btn-secondary"
+                  style={{ padding: '10px 16px', borderRadius: 8, fontSize: '0.84rem' }}
+                  onClick={() => {
+                    setPaused(false);
+                    setShowHelp(true);
+                  }}
+                >
+                  <HelpCircle size={16} /> BUKA PANDUAN CARA MAIN
                 </button>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
                   <button
@@ -704,17 +881,17 @@ export const BattleArena: React.FC<Props> = ({
                     type="button"
                     className="comic-btn btn-secondary"
                     style={{ padding: '9px 8px', borderRadius: 8, fontSize: '0.75rem' }}
-                    onClick={onChangeStage}
+                    onClick={mode === 'online' ? handleBackToLobbyOnline : onChangeStage}
                   >
-                    EARTH
+                    {mode === 'online' ? 'LOBBY' : 'EARTH'}
                   </button>
                   <button
                     type="button"
                     className="comic-btn btn-secondary"
                     style={{ padding: '9px 8px', borderRadius: 8, fontSize: '0.75rem' }}
-                    onClick={onChangeFighters}
+                    onClick={onExitToMenu}
                   >
-                    KARAKTER
+                    MENU
                   </button>
                 </div>
               </div>
@@ -723,27 +900,27 @@ export const BattleArena: React.FC<Props> = ({
         )}
       </div>
 
-      {/* Multi-Touch Virtual Gamepad Dock (Mobile / Tablet / Toggleable) */}
+      {/* Multi-Touch Virtual Gamepad Dock */}
       {showTouchControls && (
-        <div className={`touch-dock ${mode === '2p' ? 'dual' : ''}`}>
-          {mode === 'ai' ? (
-            /* Single-Player Ergonomic Mobile Gamepad */
+        <div className={`touch-dock ${useSingleErgonomicPad ? '' : 'dual'}`}>
+          {useSingleErgonomicPad ? (
+            /* Full Ergonomic Mobile Gamepad (AI, Trial, & Online Mabar on each phone!) */
             <>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <button type="button" className="touch-btn" {...bindTouch(1, 'left')}>
+                <button type="button" className="touch-btn" {...bindTouch(localSinglePlayerNum, 'left')}>
                   <ArrowLeft size={20} />
                 </button>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <button type="button" className="touch-btn" {...bindTouch(1, 'jump')}>
+                  <button type="button" className="touch-btn" {...bindTouch(localSinglePlayerNum, 'jump')}>
                     <ArrowUp size={18} />
                     <span>JUMP</span>
                   </button>
-                  <button type="button" className="touch-btn" {...bindTouch(1, 'block')}>
+                  <button type="button" className="touch-btn" {...bindTouch(localSinglePlayerNum, 'block')}>
                     <Shield size={16} />
                     <span>BLK</span>
                   </button>
                 </div>
-                <button type="button" className="touch-btn" {...bindTouch(1, 'right')}>
+                <button type="button" className="touch-btn" {...bindTouch(localSinglePlayerNum, 'right')}>
                   <ArrowRight size={20} />
                 </button>
               </div>
@@ -752,43 +929,43 @@ export const BattleArena: React.FC<Props> = ({
                 <button
                   type="button"
                   className="touch-btn"
-                  style={{ borderColor: '#38BDF8', opacity: hud.p1.skill1Cd > 0 ? 0.55 : 1 }}
-                  {...bindTouch(1, 'skill1')}
+                  style={{ borderColor: '#38BDF8', opacity: localHud.skill1Cd > 0 ? 0.55 : 1 }}
+                  {...bindTouch(localSinglePlayerNum, 'skill1')}
                 >
                   <span>S1</span>
-                  <span style={{ fontSize: '0.62rem', color: '#38BDF8' }}>
-                    {hud.p1.skill1Cd > 0 ? `${hud.p1.skill1Cd}s` : 'READY'}
+                  <span style={{ fontSize: '0.58rem', color: '#38BDF8' }}>
+                    {localHud.skill1Cd > 0 ? `${localHud.skill1Cd}s` : localChar.skill1.name.split(' ')[0]}
                   </span>
                 </button>
                 <button
                   type="button"
                   className="touch-btn"
-                  style={{ borderColor: '#A855F7', opacity: hud.p1.skill2Cd > 0 ? 0.55 : 1 }}
-                  {...bindTouch(1, 'skill2')}
+                  style={{ borderColor: '#A855F7', opacity: localHud.skill2Cd > 0 ? 0.55 : 1 }}
+                  {...bindTouch(localSinglePlayerNum, 'skill2')}
                 >
                   <span>S2</span>
-                  <span style={{ fontSize: '0.62rem', color: '#C084FC' }}>
-                    {hud.p1.skill2Cd > 0 ? `${hud.p1.skill2Cd}s` : 'READY'}
+                  <span style={{ fontSize: '0.58rem', color: '#C084FC' }}>
+                    {localHud.skill2Cd > 0 ? `${localHud.skill2Cd}s` : localChar.skill2.name.split(' ')[0]}
                   </span>
                 </button>
                 <button
                   type="button"
                   className="touch-btn"
                   style={{ background: '#B91C1C', borderColor: '#FCA5A5' }}
-                  {...bindTouch(1, 'attack')}
+                  {...bindTouch(localSinglePlayerNum, 'attack')}
                 >
                   <Swords size={18} />
                   <span>ATK</span>
                 </button>
                 <button
                   type="button"
-                  className={`touch-btn ${hud.p1.energy >= 100 ? 'ult-ready-pulse' : ''}`}
+                  className={`touch-btn ${localHud.energy >= 100 ? 'ult-ready-pulse' : ''}`}
                   style={{
-                    background: hud.p1.energy >= 100 ? '#D97706' : '#1E293B',
+                    background: localHud.energy >= 100 ? '#D97706' : '#1E293B',
                     borderColor: '#FACC15',
-                    opacity: hud.p1.energy >= 100 ? 1 : 0.5,
+                    opacity: localHud.energy >= 100 ? 1 : 0.5,
                   }}
-                  {...bindTouch(1, 'ult')}
+                  {...bindTouch(localSinglePlayerNum, 'ult')}
                 >
                   <Flame size={18} />
                   <span>ULT</span>
@@ -796,7 +973,7 @@ export const BattleArena: React.FC<Props> = ({
               </div>
             </>
           ) : (
-            /* Dual-Player Split Touch Pad (P1 Left + P2 Right on one phone/tablet) */
+            /* Dual-Player Split Touch Pad for 2P Local on 1 screen */
             <>
               <CompactPlayerTouchPad
                 player={1}
@@ -819,9 +996,30 @@ export const BattleArena: React.FC<Props> = ({
           )}
         </div>
       )}
+
+      {showHelp && <HowToPlayModal onClose={() => setShowHelp(false)} />}
     </div>
   );
 };
+
+const TrialBadge: React.FC<{ done: boolean; label: string }> = ({ done, label }) => (
+  <span
+    style={{
+      display: 'inline-flex',
+      alignItems: 'center',
+      gap: 4,
+      padding: '3px 8px',
+      borderRadius: 999,
+      background: done ? '#14532D' : '#1E293B',
+      border: `1px solid ${done ? '#4ADE80' : '#334155'}`,
+      color: done ? '#BBF7D0' : '#CBD5E1',
+      fontWeight: 700,
+    }}
+  >
+    {done ? <CheckCircle2 size={12} color="#4ADE80" /> : <Circle size={12} color="#64748B" />}
+    {label}
+  </span>
+);
 
 const CompactPlayerTouchPad: React.FC<{
   player: 1 | 2;

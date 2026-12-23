@@ -8,9 +8,16 @@ export type FactionId =
 
 export type StageId = 'earth-616' | 'earth-828' | 'earth-10005' | 'earth-96283';
 
-export type GameMode = '2p' | 'ai';
+export type GameMode = 'online' | 'ai' | '2p' | 'trial';
 
-export type ScreenState = 'title' | 'character-select' | 'stage-select' | 'battle';
+export type OnlineRole = 'host' | 'guest' | null;
+
+export type ScreenState =
+  | 'title'
+  | 'online-lobby'
+  | 'character-select'
+  | 'stage-select'
+  | 'battle';
 
 export type AbilityKind =
   | 'projectile'
@@ -38,11 +45,21 @@ export interface AbilityDef {
   color: string;
   secondaryColor?: string;
   knockback: number;
-  sfx: 'blast' | 'beam' | 'slash' | 'slam' | 'shield' | 'zap' | 'teleport' | 'web' | 'fire' | 'cosmic';
+  sfx:
+    | 'blast'
+    | 'beam'
+    | 'slash'
+    | 'slam'
+    | 'shield'
+    | 'zap'
+    | 'teleport'
+    | 'web'
+    | 'fire'
+    | 'cosmic';
   onomatopoeia: string;
   status?: {
     type: StatusType;
-    duration: number; // seconds
+    duration: number;
     value?: number;
   };
   selfStatus?: {
@@ -117,7 +134,7 @@ export interface CharacterVisuals {
     | 'gauntlets'
     | 'metal_arm';
   emblem?: string;
-  scale?: number; // e.g., Hulk/Thing/Groot = 1.24, Rocket = 0.78
+  scale?: number;
 }
 
 export interface CharacterDef {
@@ -128,11 +145,11 @@ export interface CharacterDef {
   tagline: string;
   canFly: boolean;
   stats: {
-    hp: number; // 880 - 1350
-    speed: number; // 280 - 440 px/s
-    attack: number; // 1 - 10 rating (also scales melee damage)
-    defense: number; // 1 - 10 rating (damage reduction)
-    power: number; // 1 - 10 rating
+    hp: number;
+    speed: number;
+    attack: number;
+    defense: number;
+    power: number;
   };
   meleeStyle: {
     damage: number;
@@ -170,8 +187,8 @@ export interface FactionInfo {
 }
 
 export interface StagePlatform {
-  x: number; // 0..1280 logical arena width
-  y: number; // 0..720 logical arena height
+  x: number;
+  y: number;
   w: number;
   h: number;
   bouncy?: boolean;
@@ -208,6 +225,17 @@ export interface FighterHudSnapshot {
   roundsWon: number;
 }
 
+export interface TrialProgress {
+  moved: boolean;
+  jumped: boolean;
+  blocked: boolean;
+  attackHits: number; // goal: 3
+  usedSkill1: boolean;
+  usedSkill2: boolean;
+  usedUlt: boolean;
+  completed: boolean;
+}
+
 export interface BattleHudState {
   p1: FighterHudSnapshot;
   p2: FighterHudSnapshot;
@@ -224,4 +252,86 @@ export interface BattleHudState {
   } | null;
   matchWinner: 1 | 2 | null;
   stageAlert: string | null;
+  trial?: TrialProgress;
+}
+
+export interface NetInputPacket {
+  left: boolean;
+  right: boolean;
+  jump: boolean;
+  block: boolean;
+  attack: boolean;
+  skill1: boolean;
+  skill2: boolean;
+  ult: boolean;
+}
+
+export interface NetFighterSnapshot {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  facing: 1 | -1;
+  onGround: boolean;
+  blocking: boolean;
+  action: 'idle' | 'run' | 'jump' | 'attack' | 'skill' | 'ult' | 'hit' | 'ko';
+  actionTimer: number;
+  animTime: number;
+  hitFlash: number;
+  hp: number;
+  maxHp: number;
+  energy: number;
+  skill1Cd: number;
+  skill2Cd: number;
+  comboCount: number;
+  roundsWon: number;
+  statuses: StatusType[];
+}
+
+export interface NetFrameSnapshot {
+  t: number;
+  p1: NetFighterSnapshot;
+  p2: NetFighterSnapshot;
+  projectiles: Array<{
+    x: number;
+    y: number;
+    r: number;
+    c: string;
+    sc: string;
+    spin: boolean;
+  }>;
+  beams: Array<{
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    w: number;
+    c: string;
+    sc: string;
+    a: number;
+  }>;
+  rings: Array<{
+    x: number;
+    y: number;
+    r: number;
+    c: string;
+    sc: string;
+    a: number;
+  }>;
+  popups: Array<{
+    x: number;
+    y: number;
+    text: string;
+    c: string;
+    s: number;
+    a: number;
+  }>;
+  stageDyn: {
+    time: number;
+    arcCore: { active: boolean; x: number; y: number } | null;
+    sentinelLaser: { phase: 'idle' | 'warning' | 'firing'; timer: number };
+  };
+  hud: BattleHudState;
+  sfxQueue: string[];
+  shake: number;
 }

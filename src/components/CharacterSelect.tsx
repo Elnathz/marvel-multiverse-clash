@@ -97,7 +97,7 @@ export const CharacterSelect: React.FC<Props> = ({
                 onContinue();
               }}
             >
-              PILIH EARTH <ArrowRight size={16} />
+              {mode === 'trial' ? 'MULAI TRIAL' : 'PILIH EARTH'} <ArrowRight size={16} />
             </button>
           </div>
         </div>
@@ -139,7 +139,7 @@ export const CharacterSelect: React.FC<Props> = ({
             }}
             onClick={() => setActiveSlot(2)}
           >
-            MEMILIH: {mode === 'ai' ? 'AI OPPONENT' : 'PLAYER 2'} ({p2.name})
+            MEMILIH: {mode === 'ai' ? 'AI OPPONENT' : mode === 'trial' ? 'DUMMY LATIHAN' : 'PLAYER 2'} ({p2.name})
           </button>
         </div>
 
