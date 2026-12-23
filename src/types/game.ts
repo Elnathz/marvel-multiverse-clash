@@ -1,0 +1,227 @@
+export type FactionId =
+  | 'avengers'
+  | 'thunderbolts'
+  | 'xmen'
+  | 'fantastic4'
+  | 'guardians'
+  | 'wakanda';
+
+export type StageId = 'earth-616' | 'earth-828' | 'earth-10005' | 'earth-96283';
+
+export type GameMode = '2p' | 'ai';
+
+export type ScreenState = 'title' | 'character-select' | 'stage-select' | 'battle';
+
+export type AbilityKind =
+  | 'projectile'
+  | 'multi_projectile'
+  | 'boomerang'
+  | 'beam'
+  | 'dash_strike'
+  | 'teleport_strike'
+  | 'aoe_slam'
+  | 'shield_counter'
+  | 'snare_pull'
+  | 'heal_buff'
+  | 'meteor_rain'
+  | 'orbital_nova';
+
+export type StatusType = 'burn' | 'slow' | 'stun' | 'shield' | 'phase' | 'regen' | 'rage';
+
+export interface AbilityDef {
+  name: string;
+  description: string;
+  kind: AbilityKind;
+  damage: number;
+  cooldown: number; // seconds (0 for ultimate, which uses 100 energy)
+  range: number;
+  color: string;
+  secondaryColor?: string;
+  knockback: number;
+  sfx: 'blast' | 'beam' | 'slash' | 'slam' | 'shield' | 'zap' | 'teleport' | 'web' | 'fire' | 'cosmic';
+  onomatopoeia: string;
+  status?: {
+    type: StatusType;
+    duration: number; // seconds
+    value?: number;
+  };
+  selfStatus?: {
+    type: StatusType;
+    duration: number;
+    value?: number;
+  };
+  projectileCount?: number;
+  projectileSpeed?: number;
+  projectileRadius?: number;
+}
+
+export interface CharacterVisuals {
+  suitPrimary: string;
+  suitSecondary: string;
+  accent: string;
+  glow: string;
+  skin: string;
+  hair?: string;
+  cape?: string;
+  headStyle:
+    | 'iron_helmet'
+    | 'cap_helmet'
+    | 'thor_helm'
+    | 'hulk_hair'
+    | 'spider_mask'
+    | 'strange_hair'
+    | 'wanda_tiara'
+    | 'sentry_hair'
+    | 'bucky_hair'
+    | 'widow_hair'
+    | 'red_guardian_helm'
+    | 'usagent_helm'
+    | 'ghost_hood'
+    | 'wolverine_cowl'
+    | 'cyclops_visor'
+    | 'storm_hair'
+    | 'phoenix_hair'
+    | 'magneto_helm'
+    | 'nightcrawler_ears'
+    | 'reed_hair'
+    | 'sue_hair'
+    | 'torch_flame'
+    | 'thing_rock'
+    | 'surfer_chrome'
+    | 'doom_hood'
+    | 'starlord_mask'
+    | 'gamora_hair'
+    | 'rocket_ears'
+    | 'groot_bark'
+    | 'drax_tattoos'
+    | 'nebula_cyber'
+    | 'panther_mask'
+    | 'shuri_hair'
+    | 'okoye_bald'
+    | 'mbaku_fur'
+    | 'killmonger_mask'
+    | 'nakia_braids';
+  weaponStyle?:
+    | 'none'
+    | 'shield'
+    | 'hammer'
+    | 'claws'
+    | 'sword'
+    | 'spear'
+    | 'blasters'
+    | 'staff'
+    | 'ring_blades'
+    | 'club'
+    | 'surfboard'
+    | 'batons'
+    | 'gauntlets'
+    | 'metal_arm';
+  emblem?: string;
+  scale?: number; // e.g., Hulk/Thing/Groot = 1.24, Rocket = 0.78
+}
+
+export interface CharacterDef {
+  id: string;
+  name: string;
+  alias: string;
+  faction: FactionId;
+  tagline: string;
+  canFly: boolean;
+  stats: {
+    hp: number; // 880 - 1350
+    speed: number; // 280 - 440 px/s
+    attack: number; // 1 - 10 rating (also scales melee damage)
+    defense: number; // 1 - 10 rating (damage reduction)
+    power: number; // 1 - 10 rating
+  };
+  meleeStyle: {
+    damage: number;
+    range: number;
+    color: string;
+    onomatopoeia: string;
+    sfx: 'slash' | 'slam' | 'zap' | 'blast' | 'cosmic' | 'teleport' | 'fire' | 'shield';
+  };
+  passive: {
+    name: string;
+    description: string;
+    effect:
+      | 'regen'
+      | 'kinetic_charge'
+      | 'flight_boost'
+      | 'rage_low_hp'
+      | 'crit_combo'
+      | 'shield_master'
+      | 'energy_gain'
+      | 'phase_dodge';
+  };
+  skill1: AbilityDef;
+  skill2: AbilityDef;
+  ultimate: AbilityDef;
+  visuals: CharacterVisuals;
+}
+
+export interface FactionInfo {
+  id: FactionId;
+  name: string;
+  shortName: string;
+  color: string;
+  accent: string;
+  motto: string;
+}
+
+export interface StagePlatform {
+  x: number; // 0..1280 logical arena width
+  y: number; // 0..720 logical arena height
+  w: number;
+  h: number;
+  bouncy?: boolean;
+}
+
+export interface StageDef {
+  id: StageId;
+  code: string;
+  name: string;
+  universeTitle: string;
+  location: string;
+  description: string;
+  gimmickName: string;
+  gimmickDesc: string;
+  skyTop: string;
+  skyBottom: string;
+  accentColor: string;
+  floorColor: string;
+  floorTopColor: string;
+  platforms: StagePlatform[];
+}
+
+export interface FighterHudSnapshot {
+  hp: number;
+  maxHp: number;
+  energy: number;
+  skill1Cd: number;
+  skill1MaxCd: number;
+  skill2Cd: number;
+  skill2MaxCd: number;
+  combo: number;
+  blocking: boolean;
+  statuses: StatusType[];
+  roundsWon: number;
+}
+
+export interface BattleHudState {
+  p1: FighterHudSnapshot;
+  p2: FighterHudSnapshot;
+  timer: number;
+  round: number;
+  bannerText: string | null;
+  bannerSubtext: string | null;
+  ultCutIn: {
+    player: 1 | 2;
+    characterId: string;
+    characterName: string;
+    ultName: string;
+    color: string;
+  } | null;
+  matchWinner: 1 | 2 | null;
+  stageAlert: string | null;
+}
